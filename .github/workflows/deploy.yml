@@ -99,8 +99,8 @@ jobs:
         run: |
           token="$(gcloud auth print-identity-token \
             --impersonate-service-account="$BACKEND_AUTH_SERVICE_ACCOUNT" \
-            --audiences="https://pf-svc-yqd4p7fzaa-uc.a.run.app")"
+            --audiences="https://pf-svc-gateway-proxy-yqd4p7fzaa-uc.a.run.app")"
           curl --fail-with-body --silent --show-error \
             --max-time 60 \
             -H "Authorization: Bearer $token" \
-            https://pf-svc-yqd4p7fzaa-uc.a.run.app/health
+            https://pf-svc-gateway-proxy-yqd4p7fzaa-uc.a.run.app/health
