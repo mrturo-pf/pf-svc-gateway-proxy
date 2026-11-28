@@ -16,7 +16,7 @@ concurrency:
 env:
   PROJECT_ID: coreassistant-474022
   REGION: us-central1
-  SERVICE_NAME: pf-svc
+  SERVICE_NAME: pf-svc-gateway-proxy
   RUNTIME_SERVICE_ACCOUNT: pf-svc-gateway-proxy@coreassistant-474022.iam.gserviceaccount.com
   BUILDER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-builder@coreassistant-474022.iam.gserviceaccount.com
   WORKLOAD_IDENTITY_PROVIDER: projects/646185261155/locations/global/workloadIdentityPools/github-actions/providers/github-actions-oidc
