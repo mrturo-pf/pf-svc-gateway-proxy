@@ -22,6 +22,7 @@ env:
   WORKLOAD_IDENTITY_PROVIDER: projects/646185261155/locations/global/workloadIdentityPools/github-actions/providers/github-actions-oidc
   DEPLOYER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-deployer@coreassistant-474022.iam.gserviceaccount.com
   BACKEND_AUTH_SERVICE_ACCOUNT: pf-svc-api-gateway@coreassistant-474022.iam.gserviceaccount.com
+  LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT: pf-api-gateway@coreassistant-474022.iam.gserviceaccount.com
 
 jobs:
   test:
@@ -86,6 +87,12 @@ jobs:
             --project="$PROJECT_ID" \
             --region="$REGION" \
             --member="serviceAccount:$BACKEND_AUTH_SERVICE_ACCOUNT" \
+            --role="roles/run.invoker" \
+            --quiet
+          gcloud run services add-iam-policy-binding "$SERVICE_NAME" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --member="serviceAccount:$LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT" \
             --role="roles/run.invoker" \
             --quiet
       - name: Verify backend auth identity
