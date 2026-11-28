@@ -75,3 +75,9 @@ jobs:
             --member="serviceAccount:service-646185261155@gcp-sa-apigateway.iam.gserviceaccount.com" \
             --role="roles/run.invoker" \
             --quiet
+          gcloud run services add-iam-policy-binding "$SERVICE_NAME" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" \
+            --role="roles/run.invoker" \
+            --quiet
