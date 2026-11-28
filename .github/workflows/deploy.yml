@@ -10,17 +10,17 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pf-gateway-proxy-production
+  group: pf-svc-gateway-proxy-production
   cancel-in-progress: false
 
 env:
   PROJECT_ID: coreassistant-474022
   REGION: us-central1
-  SERVICE_NAME: pf-gateway-proxy
-  RUNTIME_SERVICE_ACCOUNT: pf-gateway-proxy@coreassistant-474022.iam.gserviceaccount.com
-  BUILDER_SERVICE_ACCOUNT: pf-gateway-proxy-builder@coreassistant-474022.iam.gserviceaccount.com
+  SERVICE_NAME: pf-svc
+  RUNTIME_SERVICE_ACCOUNT: pf-svc-gateway-proxy@coreassistant-474022.iam.gserviceaccount.com
+  BUILDER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-builder@coreassistant-474022.iam.gserviceaccount.com
   WORKLOAD_IDENTITY_PROVIDER: projects/646185261155/locations/global/workloadIdentityPools/github-actions/providers/github-actions-oidc
-  DEPLOYER_SERVICE_ACCOUNT: pf-gateway-proxy-deployer@coreassistant-474022.iam.gserviceaccount.com
+  DEPLOYER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-deployer@coreassistant-474022.iam.gserviceaccount.com
 
 jobs:
   test:
