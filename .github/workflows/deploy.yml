@@ -95,6 +95,14 @@ jobs:
             --member="serviceAccount:$LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT" \
             --role="roles/run.invoker" \
             --quiet
+          for backend_service in pf-svc-reference pf-svc-income; do
+            gcloud run services add-iam-policy-binding "$backend_service" \
+              --project="$PROJECT_ID" \
+              --region="$REGION" \
+              --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" \
+              --role="roles/run.invoker" \
+              --quiet
+          done
       - name: Verify backend auth identity
         run: |
           token="$(gcloud auth print-identity-token \
