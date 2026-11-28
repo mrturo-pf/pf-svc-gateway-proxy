@@ -67,3 +67,11 @@ jobs:
             --timeout=30 \
             --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app" \
             --quiet
+      - name: Grant API Gateway invoker access
+        run: |
+          gcloud run services add-iam-policy-binding "$SERVICE_NAME" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --member="serviceAccount:service-646185261155@gcp-sa-apigateway.iam.gserviceaccount.com" \
+            --role="roles/run.invoker" \
+            --quiet
