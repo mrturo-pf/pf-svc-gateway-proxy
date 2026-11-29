@@ -135,7 +135,7 @@ async def forward(request: Request, service: str, path: str) -> Response:
     params = list(request.query_params.multi_items())
     logger.info("proxy_request_started", service=service, path=f"/{path}")
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=300.0, follow_redirects=False) as client:
             backend_response = await client.request(
                 request.method,
                 target,
