@@ -5,12 +5,14 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    name: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,3 +31,24 @@ jobs:
         run: uv run ruff check src tests
       - name: Tests
         run: uv run pytest -q
+
+  build-security:
+    name: Validation / Build & security scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build container
+        run: docker build --tag pf-svc-gateway-proxy:ci .
+      - name: Scan container
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: pf-svc-gateway-proxy:ci
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
