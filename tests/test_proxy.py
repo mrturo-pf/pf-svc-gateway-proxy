@@ -89,9 +89,10 @@ async def test_missing_id_is_generated_and_returned() -> None:
 
     assert response.status_code == 200
     assert response.headers["X-Request-ID"]
-    assert _FakeClient.calls[0]["headers"]["X-Request-ID"] == response.headers[
-        "X-Request-ID"
-    ]
+    assert (
+        _FakeClient.calls[0]["headers"]["X-Request-ID"]
+        == response.headers["X-Request-ID"]
+    )
 
 
 @pytest.mark.asyncio

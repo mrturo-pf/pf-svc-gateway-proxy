@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from uuid import UUID, uuid4
 
 import httpx
@@ -16,6 +17,9 @@ from google.oauth2 import id_token
 
 _REQUEST_ID = "X-Request-ID"
 _API_KEY = "X-API-Key"
+_FORWARDED_AUTH = "X-Forwarded-Authorization"
+_USER_ID = "X-PF-User-ID"
+_USER_STATUS = "X-PF-User-Status"
 _MAX_REQUEST_ID_LENGTH = 64
 _UUID4 = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -41,6 +45,7 @@ structlog.configure(
 )
 logger = structlog.get_logger(__name__)
 app = FastAPI(title="pf-svc-gateway-proxy", version="0.1.0")
+_user_context_cache: dict[str, tuple[dict[str, str], float]] = {}
 
 
 def _backend_urls() -> dict[str, str]:
@@ -48,8 +53,9 @@ def _backend_urls() -> dict[str, str]:
     values = {
         "reference": os.environ.get("REFERENCE_URL", "").rstrip("/"),
         "income": os.environ.get("INCOME_URL", "").rstrip("/"),
+        "user": os.environ.get("USER_URL", "").rstrip("/"),
     }
-    missing = [name for name, value in values.items() if not value]
+    missing = [name for name, value in values.items() if not value and name != "user"]
     if missing:
         raise RuntimeError(f"Missing backend URL configuration: {', '.join(missing)}")
     return values
@@ -74,8 +80,112 @@ async def _backend_token(audience: str) -> str:
     )
 
 
-def _forward_headers(request: Request, request_id: str, token: str) -> dict[str, str]:
-    """Select safe inbound headers and add backend identity authentication."""
+async def _user_context(
+    request: Request, request_id: str, user_url: str
+) -> tuple[dict[str, str] | None, Response | None]:
+    """Verify forwarded JWT and resolve trusted local user status."""
+    forwarded = request.headers.get(_FORWARDED_AUTH)
+    if not forwarded:
+        if os.getenv("USER_CONTEXT_REQUIRED", "false").lower() == "true":
+            return None, JSONResponse(
+                status_code=401,
+                content={"detail": "User authentication required."},
+                headers={_REQUEST_ID: request_id},
+            )
+        return None, None
+    scheme, _, raw_token = forwarded.partition(" ")
+    if scheme.lower() != "bearer" or not raw_token:
+        return None, JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid user authentication."},
+            headers={_REQUEST_ID: request_id},
+        )
+    try:
+        claims = await asyncio.to_thread(
+            id_token.verify_oauth2_token,
+            raw_token,
+            GoogleAuthRequest(),
+            os.environ["IDENTITY_PLATFORM_AUDIENCE"],
+        )
+    except (KeyError, ValueError):
+        return None, JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid user authentication."},
+            headers={_REQUEST_ID: request_id},
+        )
+    if (
+        not claims.get("sub")
+        or not claims.get("email")
+        or not claims.get("email_verified")
+    ):
+        return None, JSONResponse(
+            status_code=401,
+            content={"detail": "Verified user identity required."},
+            headers={_REQUEST_ID: request_id},
+        )
+    cached = _user_context_cache.get(claims["sub"])
+    if cached and cached[1] > time.monotonic():
+        context = cached[0]
+        if context[_USER_STATUS] != "ACTIVE":
+            return None, JSONResponse(
+                status_code=403,
+                content={"detail": "User is not active."},
+                headers={_REQUEST_ID: request_id},
+            )
+        return context, None
+    try:
+        service_token = await _backend_token(user_url)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f"{user_url}/internal/v1/identity/introspect",
+                headers={
+                    "Authorization": f"Bearer {service_token}",
+                    _REQUEST_ID: request_id,
+                },
+                json={
+                    "identity_uid": claims["sub"],
+                    "email": claims["email"],
+                    "email_verified": True,
+                },
+            )
+    except httpx.RequestError:
+        return None, JSONResponse(
+            status_code=502,
+            content={"detail": "User service unavailable."},
+            headers={_REQUEST_ID: request_id},
+        )
+    if response.status_code != 200:
+        return None, JSONResponse(
+            status_code=401 if response.status_code < 500 else 502,
+            content={"detail": "User authentication rejected."},
+            headers={_REQUEST_ID: request_id},
+        )
+    payload = response.json()
+    context = {
+        _USER_ID: str(payload.get("user_id")),
+        _USER_STATUS: payload.get("status", ""),
+    }
+    _user_context_cache[claims["sub"]] = (
+        context,
+        time.monotonic()
+        + min(60.0, max(0.0, float(os.getenv("USER_CONTEXT_CACHE_SECONDS", "60")))),
+    )
+    if not payload.get("user_id") or context[_USER_STATUS] != "ACTIVE":
+        return None, JSONResponse(
+            status_code=403,
+            content={"detail": "User is not active."},
+            headers={_REQUEST_ID: request_id},
+        )
+    return context, None
+
+
+def _forward_headers(
+    request: Request,
+    request_id: str,
+    token: str,
+    user_context: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Select safe inbound headers and add trusted backend identity context."""
     headers = {}
     for key, value in request.headers.items():
         normalized = key.lower()
@@ -83,6 +193,9 @@ def _forward_headers(request: Request, request_id: str, token: str) -> dict[str,
             headers[key] = value
     headers[_REQUEST_ID] = request_id
     headers["Authorization"] = f"Bearer {token}"
+    if user_context is not None:
+        headers[_USER_ID] = user_context[_USER_ID]
+        headers[_USER_STATUS] = user_context[_USER_STATUS]
     return headers
 
 
@@ -129,8 +242,13 @@ async def forward(request: Request, service: str, path: str) -> Response:
         )
 
     target = f"{backend}/{path}" if path else backend
+    user_context, context_error = await _user_context(
+        request, request_id, backends.get("user", "")
+    )
+    if context_error is not None:
+        return context_error
     token = await _backend_token(backend)
-    headers = _forward_headers(request, request_id, token)
+    headers = _forward_headers(request, request_id, token, user_context)
     body = await request.body()
     params = list(request.query_params.multi_items())
     logger.info("proxy_request_started", service=service, path=f"/{path}")
