@@ -20,6 +20,7 @@ _API_KEY = "X-API-Key"
 _FORWARDED_AUTH = "X-Forwarded-Authorization"
 _USER_ID = "X-PF-User-ID"
 _USER_STATUS = "X-PF-User-Status"
+_AUTH_TIME = "X-PF-Auth-Time"
 _MAX_REQUEST_ID_LENGTH = 64
 _UUID4 = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -164,6 +165,7 @@ async def _user_context(
     context = {
         _USER_ID: str(payload.get("user_id")),
         _USER_STATUS: payload.get("status", ""),
+        _AUTH_TIME: str(claims.get("auth_time", "")),
     }
     _user_context_cache[claims["sub"]] = (
         context,
@@ -196,6 +198,8 @@ def _forward_headers(
     if user_context is not None:
         headers[_USER_ID] = user_context[_USER_ID]
         headers[_USER_STATUS] = user_context[_USER_STATUS]
+        if user_context.get(_AUTH_TIME):
+            headers[_AUTH_TIME] = user_context[_AUTH_TIME]
     return headers
 
 
