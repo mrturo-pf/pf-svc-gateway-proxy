@@ -4,6 +4,7 @@ from typing import ClassVar
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 from pf_svc_gateway_proxy import main
 
@@ -36,6 +37,14 @@ class _FakeClient:
                 "content-type": "application/json",
                 "X-Request-ID": kwargs["headers"]["X-Request-ID"],
             },
+        )
+
+    async def post(self, url, **kwargs):
+        """Return an active local user for introspection tests."""
+        self.calls.append({"method": "POST", "url": url, **kwargs})
+        return httpx.Response(
+            200,
+            json={"user_id": 42, "status": "ACTIVE", "provisioned": True},
         )
 
 
@@ -93,6 +102,76 @@ async def test_missing_id_is_generated_and_returned() -> None:
         _FakeClient.calls[0]["headers"]["X-Request-ID"]
         == response.headers["X-Request-ID"]
     )
+
+
+@pytest.mark.asyncio
+async def test_user_context_is_introspected_and_auth_time_is_propagated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verified JWT claims become trusted local context with auth time."""
+    main._user_context_cache.clear()
+    monkeypatch.setenv("IDENTITY_PLATFORM_AUDIENCE", "https://gateway.test")
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_oauth2_token",
+        lambda token, request, audience: {
+            "sub": "identity-42",
+            "email": "owner@example.com",
+            "email_verified": True,
+            "auth_time": 1_700_000_000,
+        },
+    )
+    monkeypatch.setattr(main, "_backend_token", lambda audience: _token(audience))
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer user-token")],
+        }
+    )
+
+    context, error = await main._user_context(
+        request, _VALID_ID, "https://user.test"
+    )
+
+    assert error is None
+    assert context == {
+        "X-PF-User-ID": "42",
+        "X-PF-User-Status": "ACTIVE",
+        "X-PF-Auth-Time": "1700000000",
+    }
+
+
+@pytest.mark.asyncio
+async def test_forward_headers_ignore_forged_user_context() -> None:
+    """Client-supplied identity headers cannot override trusted context."""
+    request = Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"x-pf-user-id", b"999"),
+                (b"x-pf-user-status", b"ACTIVE"),
+                (b"x-pf-auth-time", b"1"),
+                (b"x-api-key", b"secret"),
+                (b"content-type", b"application/json"),
+            ],
+        }
+    )
+
+    headers = main._forward_headers(
+        request,
+        _VALID_ID,
+        "backend-token",
+        {
+            "X-PF-User-ID": "42",
+            "X-PF-User-Status": "ACTIVE",
+            "X-PF-Auth-Time": "1700000000",
+        },
+    )
+
+    assert headers["X-PF-User-ID"] == "42"
+    assert headers["X-PF-User-Status"] == "ACTIVE"
+    assert headers["X-PF-Auth-Time"] == "1700000000"
+    assert "X-API-Key" not in headers
 
 
 @pytest.mark.asyncio
