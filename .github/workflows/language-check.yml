@@ -1,13 +1,6 @@
 name: CI / Documentation language
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "**/*.md"
-      - "**/*.mdx"
-      - ".github/workflows/language-check.yml"
-      - ".githooks/pre-commit"
   pull_request:
     branches: [main]
   workflow_dispatch: {}
