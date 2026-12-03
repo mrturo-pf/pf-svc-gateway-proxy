@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   test:
-    name: test
+    name: Validation / Test & lint
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
