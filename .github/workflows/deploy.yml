@@ -1,4 +1,4 @@
-name: Deploy to Cloud Run
+name: CI / Deploy to Cloud Run
 
 on:
   push:
