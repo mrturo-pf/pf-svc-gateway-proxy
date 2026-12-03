@@ -113,7 +113,7 @@ async def test_user_context_is_introspected_and_auth_time_is_propagated(
     monkeypatch.setenv("IDENTITY_PLATFORM_AUDIENCE", "https://gateway.test")
     monkeypatch.setattr(
         main.id_token,
-        "verify_oauth2_token",
+        "verify_firebase_token",
         lambda token, request, audience: {
             "sub": "identity-42",
             "email": "owner@example.com",
