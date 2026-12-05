@@ -6,12 +6,14 @@ import asyncio
 import os
 import re
 import time
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import id_token
 
@@ -85,8 +87,16 @@ async def _user_context(
     request: Request, request_id: str, user_url: str
 ) -> tuple[dict[str, str] | None, Response | None]:
     """Verify forwarded JWT and resolve trusted local user status."""
-    forwarded = request.headers.get(_FORWARDED_AUTH)
+    forwarded_header = request.headers.get(_FORWARDED_AUTH)
+    authorization_header = request.headers.get("Authorization")
+    forwarded = forwarded_header or authorization_header
     if not forwarded:
+        logger.warning(
+            "user_auth_headers_missing",
+            forwarded_authorization_present=bool(forwarded_header),
+            authorization_present=bool(authorization_header),
+            path=request.url.path,
+        )
         if os.getenv("USER_CONTEXT_REQUIRED", "false").lower() == "true":
             return None, JSONResponse(
                 status_code=401,
@@ -103,7 +113,7 @@ async def _user_context(
         )
     try:
         claims = await asyncio.to_thread(
-            id_token.verify_oauth2_token,
+            id_token.verify_firebase_token,
             raw_token,
             GoogleAuthRequest(),
             os.environ["IDENTITY_PLATFORM_AUDIENCE"],
@@ -134,6 +144,12 @@ async def _user_context(
                 headers={_REQUEST_ID: request_id},
             )
         return context, None
+    backend_host = urlsplit(user_url).netloc
+    logger.info(
+        "user_introspection_attempt",
+        request_id=request_id,
+        backend_host=backend_host,
+    )
     try:
         service_token = await _backend_token(user_url)
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -150,11 +166,34 @@ async def _user_context(
                 },
             )
     except httpx.RequestError:
+        logger.warning(
+            "user_introspection_unavailable",
+            request_id=request_id,
+            backend_host=backend_host,
+        )
         return None, JSONResponse(
             status_code=502,
             content={"detail": "User service unavailable."},
             headers={_REQUEST_ID: request_id},
         )
+    except (google_auth_exceptions.GoogleAuthError, ValueError) as error:
+        logger.error(
+            "user_introspection_token_failed",
+            request_id=request_id,
+            backend_host=backend_host,
+            error_type=type(error).__name__,
+        )
+        return None, JSONResponse(
+            status_code=502,
+            content={"detail": "User service authentication unavailable."},
+            headers={_REQUEST_ID: request_id},
+        )
+    logger.info(
+        "user_introspection_response",
+        request_id=request_id,
+        backend_host=backend_host,
+        backend_status=response.status_code,
+    )
     if response.status_code != 200:
         return None, JSONResponse(
             status_code=401 if response.status_code < 500 else 502,
