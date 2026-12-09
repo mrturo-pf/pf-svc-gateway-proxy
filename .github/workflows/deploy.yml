@@ -23,6 +23,8 @@ env:
   DEPLOYER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-deployer@coreassistant-474022.iam.gserviceaccount.com
   BACKEND_AUTH_SERVICE_ACCOUNT: pf-svc-api-gateway@coreassistant-474022.iam.gserviceaccount.com
   LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT: pf-api-gateway@coreassistant-474022.iam.gserviceaccount.com
+  USER_URL: ${{ vars.PF_SVC_USER_URL }}
+  IDENTITY_PLATFORM_AUDIENCE: ${{ vars.IDENTITY_PLATFORM_AUDIENCE }}
 
 jobs:
   test:
@@ -53,6 +55,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
         with:
           project_id: ${{ env.PROJECT_ID }}
+      - name: Validate user backend configuration
+        run: |
+          test -n "$USER_URL"
+          test -n "$IDENTITY_PLATFORM_AUDIENCE"
+
       - name: Deploy proxy
         run: |
           gcloud run deploy "$SERVICE_NAME" \
@@ -67,7 +74,7 @@ jobs:
             --memory=512Mi \
             --cpu=1 \
             --timeout=300 \
-            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app" \
+            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_REQUIRED=true,USER_CONTEXT_CACHE_SECONDS=60" \
             --quiet
       - name: Grant API Gateway invoker access
         run: |
@@ -95,7 +102,7 @@ jobs:
             --member="serviceAccount:$LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT" \
             --role="roles/run.invoker" \
             --quiet
-          for backend_service in pf-svc-reference pf-svc-income; do
+          for backend_service in pf-svc-reference pf-svc-income pf-svc-user; do
             gcloud run services add-iam-policy-binding "$backend_service" \
               --project="$PROJECT_ID" \
               --region="$REGION" \

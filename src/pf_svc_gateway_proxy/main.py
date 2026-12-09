@@ -29,6 +29,7 @@ _UUID4 = re.compile(
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _FORWARD_HEADERS = {_REQUEST_ID.lower(), "accept", "content-type"}
+_USER_INTERNAL_PREFIX = "/internal/"
 _HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -281,6 +282,13 @@ async def forward(request: Request, service: str, path: str) -> Response:
         return JSONResponse(
             status_code=404,
             content={"detail": "Unknown backend service."},
+            headers={_REQUEST_ID: request_id},
+        )
+
+    if service == "user" and f"/{path}".startswith(_USER_INTERNAL_PREFIX):
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "Unknown backend route."},
             headers={_REQUEST_ID: request_id},
         )
 

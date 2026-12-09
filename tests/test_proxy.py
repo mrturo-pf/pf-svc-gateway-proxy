@@ -53,6 +53,7 @@ def _configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure synthetic backends and identity tokens."""
     monkeypatch.setenv("REFERENCE_URL", "https://reference.test")
     monkeypatch.setenv("INCOME_URL", "https://income.test")
+    monkeypatch.setenv("USER_URL", "https://user.test")
     monkeypatch.setattr(main, "_backend_token", lambda audience: _token(audience))
     _FakeClient.calls = []
     monkeypatch.setattr(main.httpx, "AsyncClient", _FakeClient)
@@ -172,6 +173,21 @@ async def test_forward_headers_ignore_forged_user_context() -> None:
     assert headers["X-PF-User-Status"] == "ACTIVE"
     assert headers["X-PF-Auth-Time"] == "1700000000"
     assert "X-API-Key" not in headers
+
+
+@pytest.mark.asyncio
+async def test_user_business_route_forwards_without_publishing_introspection() -> None:
+    """User business routes are public facade paths; introspection is not."""
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        business_response = await client.get("/user/workspaces")
+        internal_response = await client.post("/user/internal/v1/identity/introspect")
+
+    assert business_response.status_code == 200
+    assert _FakeClient.calls[0]["url"] == "https://user.test/workspaces"
+    assert internal_response.status_code == 404
+    assert len(_FakeClient.calls) == 1
 
 
 @pytest.mark.asyncio
