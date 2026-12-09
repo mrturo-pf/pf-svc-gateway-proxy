@@ -5,7 +5,8 @@ A small scale-to-zero routing facade behind Google Cloud API Gateway.
 ```text
 API Gateway /reference/* ─┐
                           ├─> pf-svc-gateway-proxy ─> pf-svc-reference
-API Gateway /income/* ────┘                    └─> pf-svc-income
+API Gateway /income/* ────┘                    ├─> pf-svc-income
+API Gateway /user/* ──────┘                    └─> pf-svc-user
 ```
 
 The proxy strips one public prefix, forwards the original backend path, query string,
@@ -20,10 +21,16 @@ Cloud Run service. It contains no PF business logic. API Gateway uses
 ```text
 REFERENCE_URL=https://pf-svc-reference-....a.run.app
 INCOME_URL=https://pf-svc-income-....a.run.app
+USER_URL=https://pf-svc-user-....a.run.app
+IDENTITY_PLATFORM_AUDIENCE=coreassistant-474022
+USER_CONTEXT_REQUIRED=true
+USER_CONTEXT_CACHE_SECONDS=60
 ```
 
 The runtime identity obtains Application Default Credentials in Cloud Run. No service
-account key belongs in this repository.
+account key belongs in this repository. `USER_URL` is used only for the private
+proxy-to-user introspection call and user business forwarding; the proxy rejects
+`/user/internal/*` so introspection cannot become a public facade route.
 
 ## Production status
 
@@ -31,7 +38,9 @@ The service is deployed in `us-central1` with `min-instances=0`, a maximum of tw
 instances, 512 MiB memory, one CPU, and a 30-second timeout. API Gateway invokes it
 with a dedicated service account; direct public invocation remains disabled.
 
-The route map is generated from the live backend OpenAPI documents and currently covers
-37 paths and 46 operations. During the staged migration, API Gateway validates
+The route map includes reference, income, and user business paths (48 paths and 58
+operations in the current snapshot). It publishes `/user/*` business routes only; the
+private `/internal/v1/identity/introspect` route is intentionally absent. During the
+staged migration, API Gateway validates
 `X-API-Key`; the proxy never forwards that consumer key to a backend. Backend services
 no longer own or require client API-key validation.
