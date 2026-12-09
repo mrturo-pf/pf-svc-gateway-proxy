@@ -16,6 +16,13 @@ class _FakeClient:
     """Capture one backend request and return a synthetic response."""
 
     calls: ClassVar[list[dict[str, object]]] = []
+    introspection_status: ClassVar[int] = 200
+    introspection_payload: ClassVar[dict[str, object]] = {
+        "user_id": 42,
+        "status": "ACTIVE",
+        "provisioned": True,
+    }
+    introspection_error: ClassVar[Exception | None] = None
 
     def __init__(self, *args, **kwargs) -> None:
         """Accept the production client constructor arguments."""
@@ -40,11 +47,13 @@ class _FakeClient:
         )
 
     async def post(self, url, **kwargs):
-        """Return an active local user for introspection tests."""
+        """Return the configured local-user introspection response."""
         self.calls.append({"method": "POST", "url": url, **kwargs})
+        if self.introspection_error is not None:
+            raise self.introspection_error
         return httpx.Response(
-            200,
-            json={"user_id": 42, "status": "ACTIVE", "provisioned": True},
+            self.introspection_status,
+            json=self.introspection_payload,
         )
 
 
@@ -54,8 +63,17 @@ def _configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REFERENCE_URL", "https://reference.test")
     monkeypatch.setenv("INCOME_URL", "https://income.test")
     monkeypatch.setenv("USER_URL", "https://user.test")
+    monkeypatch.setenv("IDENTITY_PLATFORM_AUDIENCE", "coreassistant-474022")
     monkeypatch.setattr(main, "_backend_token", lambda audience: _token(audience))
     _FakeClient.calls = []
+    _FakeClient.introspection_status = 200
+    _FakeClient.introspection_payload = {
+        "user_id": 42,
+        "status": "ACTIVE",
+        "provisioned": True,
+    }
+    _FakeClient.introspection_error = None
+    main._user_context_cache.clear()
     monkeypatch.setattr(main.httpx, "AsyncClient", _FakeClient)
 
 
@@ -140,6 +158,168 @@ async def test_user_context_is_introspected_and_auth_time_is_propagated(
         "X-PF-User-Status": "ACTIVE",
         "X-PF-Auth-Time": "1700000000",
     }
+    introspection = _FakeClient.calls[0]
+    assert introspection["url"] == "https://user.test/internal/v1/identity/introspect"
+    assert introspection["headers"]["Authorization"] == "Bearer token-for:https://user.test"
+    assert introspection["json"] == {
+        "identity_uid": "identity-42",
+        "email": "owner@example.com",
+        "email_verified": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_user_auth_is_rejected_when_context_is_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """First-login routes fail closed when the gateway supplies no JWT."""
+    monkeypatch.setenv("USER_CONTEXT_REQUIRED", "true")
+    request = Request({"type": "http", "path": "/user/workspaces", "headers": []})
+
+    context, error = await main._user_context(request, _VALID_ID, "https://user.test")
+
+    assert context is None
+    assert error is not None
+    assert error.status_code == 401
+    assert _FakeClient.calls == []
+
+
+@pytest.mark.asyncio
+async def test_disabled_user_is_rejected_without_backend_forwarding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A locally disabled identity is denied before the target backend call."""
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "sub": "identity-disabled",
+            "email": "disabled@example.com",
+            "email_verified": True,
+        },
+    )
+    _FakeClient.introspection_payload = {
+        "user_id": 43,
+        "status": "DISABLED",
+        "provisioned": False,
+    }
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer disabled-token")],
+        }
+    )
+
+    context, error = await main._user_context(
+        request, _VALID_ID, "https://user.test"
+    )
+
+    assert context is None
+    assert error is not None
+    assert error.status_code == 403
+    assert len(_FakeClient.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_service_rejection_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown or unauthorized identities are never forwarded to a backend."""
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "sub": "identity-unknown",
+            "email": "unknown@example.com",
+            "email_verified": True,
+        },
+    )
+    _FakeClient.introspection_status = 403
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer unknown-token")],
+        }
+    )
+
+    context, error = await main._user_context(
+        request, _VALID_ID, "https://user.test"
+    )
+
+    assert context is None
+    assert error is not None
+    assert error.status_code == 401
+    assert len(_FakeClient.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_service_outage_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An introspection outage returns 502 and never reaches the backend."""
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "sub": "identity-owner",
+            "email": "owner@example.com",
+            "email_verified": True,
+        },
+    )
+    _FakeClient.introspection_error = httpx.ConnectError("user service down")
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer owner-token")],
+        }
+    )
+
+    context, error = await main._user_context(
+        request, _VALID_ID, "https://user.test"
+    )
+
+    assert context is None
+    assert error is not None
+    assert error.status_code == 502
+    assert len(_FakeClient.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_context_cache_hits_and_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status cache avoids calls within TTL and refreshes after expiry."""
+    clock = iter([100.0, 100.0, 159.0, 161.0, 161.0])
+    monkeypatch.setattr(main, "_monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "sub": "identity-cached",
+            "email": "cached@example.com",
+            "email_verified": True,
+        },
+    )
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer cached-token")],
+        }
+    )
+
+    first, first_error = await main._user_context(request, _VALID_ID, "https://user.test")
+    second, second_error = await main._user_context(request, _VALID_ID, "https://user.test")
+    third, third_error = await main._user_context(request, _VALID_ID, "https://user.test")
+    fourth, fourth_error = await main._user_context(request, _VALID_ID, "https://user.test")
+
+    assert (
+        first_error is None
+        and second_error is None
+        and third_error is None
+        and fourth_error is None
+    )
+    assert first == second == third == fourth
+    assert len(_FakeClient.calls) == 2
 
 
 @pytest.mark.asyncio

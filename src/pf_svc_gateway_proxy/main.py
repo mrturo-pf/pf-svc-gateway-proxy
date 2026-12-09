@@ -48,6 +48,7 @@ structlog.configure(
     ]
 )
 logger = structlog.get_logger(__name__)
+_monotonic = time.monotonic
 app = FastAPI(title="pf-svc-gateway-proxy", version="0.1.0")
 _user_context_cache: dict[str, tuple[dict[str, str], float]] = {}
 
@@ -136,7 +137,7 @@ async def _user_context(
             headers={_REQUEST_ID: request_id},
         )
     cached = _user_context_cache.get(claims["sub"])
-    if cached and cached[1] > time.monotonic():
+    if cached and cached[1] > _monotonic():
         context = cached[0]
         if context[_USER_STATUS] != "ACTIVE":
             return None, JSONResponse(
@@ -209,7 +210,7 @@ async def _user_context(
     }
     _user_context_cache[claims["sub"]] = (
         context,
-        time.monotonic()
+        _monotonic()
         + min(60.0, max(0.0, float(os.getenv("USER_CONTEXT_CACHE_SECONDS", "60")))),
     )
     if not payload.get("user_id") or context[_USER_STATUS] != "ACTIVE":
