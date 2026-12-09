@@ -23,8 +23,8 @@ env:
   DEPLOYER_SERVICE_ACCOUNT: pf-svc-gateway-proxy-deployer@coreassistant-474022.iam.gserviceaccount.com
   BACKEND_AUTH_SERVICE_ACCOUNT: pf-svc-api-gateway@coreassistant-474022.iam.gserviceaccount.com
   LEGACY_BACKEND_AUTH_SERVICE_ACCOUNT: pf-api-gateway@coreassistant-474022.iam.gserviceaccount.com
-  USER_URL: ${{ vars.PF_SVC_USER_URL }}
-  IDENTITY_PLATFORM_AUDIENCE: ${{ vars.IDENTITY_PLATFORM_AUDIENCE }}
+  USER_URL: https://pf-svc-user-yqd4p7fzaa-uc.a.run.app
+  IDENTITY_PLATFORM_AUDIENCE: coreassistant-474022
 
 jobs:
   test:
