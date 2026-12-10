@@ -14,7 +14,7 @@ body and `X-Request-ID`, strips the gateway-owned `X-API-Key`, and adds a Google
 identity token for the target
 Cloud Run service. It contains no PF business logic. API Gateway uses
 `APPEND_PATH_TO_ADDRESS` to send the full prefixed path to this proxy; the proxy removes
-`/reference` or `/income`.
+`/reference`, `/income`, or `/user`.
 
 ## Required environment
 
