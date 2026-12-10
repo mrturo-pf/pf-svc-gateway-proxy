@@ -44,3 +44,20 @@ private `/internal/v1/identity/introspect` route is intentionally absent. During
 staged migration, API Gateway validates
 `X-API-Key`; the proxy never forwards that consumer key to a backend. Backend services
 no longer own or require client API-key validation.
+
+## Deployed integration checks
+
+The opt-in `tests/test_deployed_integration.py` validates approved first-login and disabled-user
+identities against a deployed gateway without printing tokens or response payloads. Keep these
+variables in the shell only; never commit them:
+
+```bash
+export PF_GATEWAY_INTEGRATION_URL=https://pf-svc-...uc.gateway.dev
+export PF_GATEWAY_FIRST_LOGIN_TOKEN='approved-first-login-id-token'
+export PF_GATEWAY_DISABLED_TOKEN='approved-disabled-user-id-token'
+uv run pytest tests/test_deployed_integration.py -rs
+```
+
+Without all three variables, the two tests are skipped intentionally. This keeps ordinary local
+runs deterministic while making the final production-like gate executable once approved test
+identities and a valid Identity Platform exchange are available.
