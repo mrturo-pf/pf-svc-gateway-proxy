@@ -1,6 +1,6 @@
 name: CI / Documentation links
 
-# Documentation check owned by pf-svc-common (IMP-031): broken relative links,
+# Documentation check owned by pf-svc-common: broken relative links,
 # missing anchors, and maintainer-local paths. Strict: any finding fails the job.
 on:
   pull_request:
