@@ -1,0 +1,16 @@
+name: CI / Documentation links
+
+# Advisory documentation check owned by pf-svc-common (IMP-031): broken
+# relative links, missing anchors, and maintainer-local paths. Findings are
+# reported as warnings until the check is promoted to strict and required.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  docs-links:
+    uses: mrturo-pf/pf-svc-common/.github/workflows/docs-check-reusable.yml@main
