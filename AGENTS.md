@@ -1,16 +1,34 @@
 # AGENTS.md — pf-svc-gateway-proxy
 
+Ecosystem rules are defined once in the root
+[`AGENTS.md`](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md); this file adds
+only what is specific to `pf-svc-gateway-proxy`.
+
+## Scope
+
 Scale-to-zero FastAPI routing facade for the PF API Gateway. This service owns only
 routing, transport, and user-context propagation concerns; business logic remains in
 `pf-svc-reference`, `pf-svc-income`, and `pf-svc-user`.
-
-## Gateway ownership
 
 This proxy is part of the only approved production entry path for `pf-svc-*`. Direct
 Cloud Run URLs are not consumer endpoints; they are reserved for this proxy, controlled
 rollback, and explicitly authorized diagnostics.
 
-## Contract
+## Architecture
+
+A single module, `src/pf_svc_gateway_proxy/main.py`, holds the FastAPI app, route
+table, header allowlist, user-context resolution, and backend forwarding. Tests live in
+`tests/test_proxy.py`; `tests/test_deployed_integration.py` is an opt-in check against
+a deployed gateway.
+
+## Invariants
+
+- Never log API keys, tokens, request bodies, or sensitive response payloads.
+- Keep `min-instances=0`; do not add an always-on dependency.
+- Do not add business logic; route, authenticate, and propagate context only.
+- Never expose `/user/internal/*` through the facade.
+
+## Contracts
 
 - Routes are `/reference/{path}`, `/income/{path}`, and `/user/{path}`, plus
   `GET /health`. Any other service prefix returns `404`.
@@ -20,7 +38,9 @@ rollback, and explicitly authorized diagnostics.
   `X-API-Key` never reaches a backend.
 - Reject `/user/internal/*` with `404`; the private introspection route must not become
   a public facade route.
-- Generate a UUIDv4 when `X-Request-ID` is absent; reject malformed values with `400`.
+- Apply the root
+  [`X-Request-ID` contract](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#shared-rules):
+  generate a UUIDv4 when absent and reject malformed values with `400`.
 - Forward a Google identity token to each Cloud Run backend.
 - Resolve user context from the forwarded Identity Platform bearer token
   (`X-Forwarded-Authorization`, falling back to `Authorization`): verify it, then call
@@ -29,20 +49,37 @@ rollback, and explicitly authorized diagnostics.
   Only `ACTIVE` users are forwarded (`403` otherwise); results are cached for at most
   60 seconds. `USER_CONTEXT_REQUIRED=true` makes the token mandatory (`401` when
   absent).
-- Never log API keys, tokens, request bodies, or sensitive response payloads.
-- Keep `min-instances=0`; do not add an always-on dependency.
+- Route changes must be reflected in the gateway OpenAPI route map owned by
+  `pf-svc-common` (`gateway/openapi/pf-svc-gateway-proxy.json`).
 
 ## Development
 
 ```bash
 uv sync --group dev
-uv run pytest
-uv run ruff check src tests
 uv run uvicorn pf_svc_gateway_proxy.main:app --reload --port 8080
 ```
 
-## Deployment
+## Validation
+
+```bash
+uv run ruff check src tests
+uv run pytest -q
+```
+
+## Workflow
+
+Follow the root
+[contribution workflow](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#repository-contribution-workflow),
+[shared rules](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#shared-rules),
+and [GitHub and network operations](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#github-and-network-operations).
+Required checks: `Validation / Test & lint`, `Validation / Build & security scan`, and
+`Documentation language`.
 
 Deploy only through the approved Cloud Run workflow after the gateway OpenAPI route
 map, IAM bindings, timeout behavior, and rollback evidence are reviewed. The proxy must
 run in `us-central1` and use a dedicated runtime service account.
+
+## References
+
+- [`README.md`](README.md)
+- [`docs/operations.md`](docs/operations.md)
