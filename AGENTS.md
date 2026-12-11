@@ -72,8 +72,8 @@ Follow the root
 [contribution workflow](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#repository-contribution-workflow),
 [shared rules](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#shared-rules),
 and [GitHub and network operations](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#github-and-network-operations).
-Required checks: `Validation / Test & lint`, `Validation / Build & security scan`, and
-`Documentation language`.
+Required checks: `Validation / Test & lint`, `Validation / Build & security scan`,
+`Documentation language`, and `docs-links / Documentation links`.
 
 Deploy only through the approved Cloud Run workflow after the gateway OpenAPI route
 map, IAM bindings, timeout behavior, and rollback evidence are reviewed. The proxy must
