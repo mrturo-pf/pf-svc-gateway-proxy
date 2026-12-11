@@ -8,6 +8,11 @@ The service is deployed in `us-central1` with `min-instances=0`, a maximum of tw
 instances, 512 MiB memory, one CPU, and a 30-second timeout. API Gateway invokes it
 with a dedicated service account; direct public invocation remains disabled.
 
+Cloud Run runs native HTTP probes against the unauthenticated `GET /health` on port 8080.
+The startup probe allows up to 120 seconds for a scale-to-zero cold start; the liveness
+probe restarts an instance after about 150 seconds of continuous failure. Probes bypass
+IAM, so the service stays `--no-allow-unauthenticated`.
+
 The route map includes reference, income, and user business paths (48 paths and 58
 operations in the current snapshot). It publishes `/user/*` business routes only; the
 private `/internal/v1/identity/introspect` route is intentionally absent. During the

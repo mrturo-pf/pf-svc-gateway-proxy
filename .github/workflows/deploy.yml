@@ -62,6 +62,9 @@ jobs:
 
       - name: Deploy proxy
         run: |
+          # Probes hit the unauthenticated GET /health on port 8080 and bypass IAM, so the
+          # service stays --no-allow-unauthenticated. Startup: 24 x 5s = up to 120s for a
+          # scale-to-zero cold start. Liveness: 5 x 30s = restart after ~150s of failure.
           gcloud run deploy "$SERVICE_NAME" \
             --project="$PROJECT_ID" \
             --region="$REGION" \
@@ -74,6 +77,8 @@ jobs:
             --memory=512Mi \
             --cpu=1 \
             --timeout=300 \
+            --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
+            --liveness-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=5,periodSeconds=30,failureThreshold=5 \
             --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_REQUIRED=true,USER_CONTEXT_CACHE_SECONDS=60" \
             --quiet
       - name: Grant API Gateway invoker access
