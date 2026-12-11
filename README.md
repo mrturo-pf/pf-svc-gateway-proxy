@@ -2,6 +2,8 @@
 
 A small scale-to-zero routing facade behind Google Cloud API Gateway.
 
+## Overview
+
 ```text
 API Gateway /reference/* ─┐
                           ├─> pf-svc-gateway-proxy ─> pf-svc-reference
@@ -16,7 +18,9 @@ Cloud Run service. It contains no PF business logic. API Gateway uses
 `APPEND_PATH_TO_ADDRESS` to send the full prefixed path to this proxy; the proxy removes
 `/reference`, `/income`, or `/user`.
 
-## Required environment
+## Quick start
+
+Required environment:
 
 ```text
 REFERENCE_URL=https://pf-svc-reference-....a.run.app
@@ -32,32 +36,21 @@ account key belongs in this repository. `USER_URL` is used only for the private
 proxy-to-user introspection call and user business forwarding; the proxy rejects
 `/user/internal/*` so introspection cannot become a public facade route.
 
-## Production status
-
-The service is deployed in `us-central1` with `min-instances=0`, a maximum of two
-instances, 512 MiB memory, one CPU, and a 30-second timeout. API Gateway invokes it
-with a dedicated service account; direct public invocation remains disabled.
-
-The route map includes reference, income, and user business paths (48 paths and 58
-operations in the current snapshot). It publishes `/user/*` business routes only; the
-private `/internal/v1/identity/introspect` route is intentionally absent. During the
-staged migration, API Gateway validates
-`X-API-Key`; the proxy never forwards that consumer key to a backend. Backend services
-no longer own or require client API-key validation.
-
-## Deployed integration checks
-
-The opt-in `tests/test_deployed_integration.py` validates approved first-login and disabled-user
-identities against a deployed gateway without printing tokens or response payloads. Keep these
-variables in the shell only; never commit them:
-
 ```bash
-export PF_GATEWAY_INTEGRATION_URL=https://pf-svc-...uc.gateway.dev
-export PF_GATEWAY_FIRST_LOGIN_TOKEN='approved-first-login-id-token'
-export PF_GATEWAY_DISABLED_TOKEN='approved-disabled-user-id-token'
-uv run pytest tests/test_deployed_integration.py -rs
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+uv run uvicorn pf_svc_gateway_proxy.main:app --reload --port 8080
 ```
 
-Without all three variables, the two tests are skipped intentionally. This keeps ordinary local
-runs deterministic while making the final production-like gate executable once approved test
-identities and a valid Identity Platform exchange are available.
+## Contribution workflow
+
+Work on a dedicated branch and merge through a pull request to the protected `main`.
+See the root [contribution workflow](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#repository-contribution-workflow) and this
+repository's [`AGENTS.md`](AGENTS.md).
+
+## Documentation
+
+- [`AGENTS.md`](AGENTS.md): routing contract and rules for changing this repository.
+- [`docs/operations.md`](docs/operations.md): production status and deployed
+  integration checks.
