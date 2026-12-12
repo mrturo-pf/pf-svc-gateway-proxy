@@ -17,9 +17,11 @@ rollback, and explicitly authorized diagnostics.
 ## Architecture
 
 A single module, `src/pf_svc_gateway_proxy/main.py`, holds the FastAPI app, route
-table, header allowlist, user-context resolution, and backend forwarding. Tests live in
-`tests/test_proxy.py`; `tests/test_deployed_integration.py` is an opt-in check against
-a deployed gateway.
+table, header allowlist, user-context and workload authentication, and backend
+forwarding; `workload_policy.py` holds the reviewed workload policy data. Tests live in
+`tests/test_proxy.py` (routing and user path) and `tests/test_workload_auth.py`
+(workload path); `tests/test_deployed_integration.py` is an opt-in check against a
+deployed gateway.
 
 ## Invariants
 
@@ -53,6 +55,18 @@ a deployed gateway.
   status, each re-checked on a hit; an introspection result is cached only when its
   `identity_uid` matches the subject and its user id is a positive integer;
   `X-PF-Auth-Time` always comes from the current token.
+- Workload principals (approved Google service accounts) are a second, separate path.
+  Classification is exclusive and by issuer and token source: only a Bearer JWT in
+  `X-Forwarded-Authorization` whose unverified issuer is `accounts.google.com` or
+  `https://accounts.google.com` is a workload; it is then fully verified against
+  `WORKLOAD_AUDIENCE` and never retried on the user path. Everything else takes the
+  user path unchanged. Access is deny by default: grants live in
+  `src/pf_svc_gateway_proxy/workload_policy.py` (reviewed code), identities come from
+  comma-free environment variables, and an invalid policy or environment denies
+  workloads only. Every denial returns the identical `403` body. The workload path
+  never calls introspection and never reads or writes the user cache. The proxy emits
+  `X-PF-Principal-Type`, `X-PF-Principal`, and `X-PF-Scope` on the workload path only
+  and never forwards a caller-supplied `X-PF-*` header. See `docs/operations.md`.
 - Route changes must be reflected in the gateway OpenAPI route map owned by
   `pf-svc-common` (`gateway/openapi/pf-svc-gateway-proxy.json`).
 
@@ -79,7 +93,8 @@ Repository-specific points:
 - `pf-reviewer` must check that `/user/internal/*` is still rejected with `404`, that the
   header allowlist still excludes `X-API-Key`, and that `X-Request-ID` behavior and the
   gateway OpenAPI route map match any route change.
-- `pf-tester` covers route, header, and user-context behavior in `tests/test_proxy.py`;
+- `pf-tester` covers route, header, and user-context behavior in `tests/test_proxy.py`
+  and workload authentication in `tests/test_workload_auth.py`;
   `tests/test_deployed_integration.py` is opt-in and is not run by agents.
 - `pf-coder` must not add business logic, an always-on dependency, or any logging of
   keys, tokens, or request bodies.
