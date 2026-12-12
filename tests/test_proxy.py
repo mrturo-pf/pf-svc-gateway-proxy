@@ -77,13 +77,30 @@ def _configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main.httpx, "AsyncClient", _FakeClient)
 
 
+@pytest.fixture
+def verified_user(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Verify any bearer token as an active user and return its headers."""
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "sub": "identity-42",
+            "email": "owner@example.com",
+            "email_verified": True,
+        },
+    )
+    return {"X-Forwarded-Authorization": "Bearer user-token"}
+
+
 async def _token(audience: str) -> str:
     """Return a deterministic synthetic identity token."""
     return f"token-for:{audience}"
 
 
 @pytest.mark.asyncio
-async def test_proxy_strips_prefix_and_preserves_request_contract() -> None:
+async def test_proxy_strips_prefix_and_preserves_request_contract(
+    verified_user: dict[str, str],
+) -> None:
     """The proxy strips the gateway consumer API key before forwarding."""
     async with _REAL_ASYNC_CLIENT(
         transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
@@ -91,12 +108,13 @@ async def test_proxy_strips_prefix_and_preserves_request_contract() -> None:
         response = await client.get(
             "/reference/monetary-units?include=active",
             headers={
+                **verified_user,
                 "X-API-Key": "gateway-key",
                 "X-Request-ID": _VALID_ID,
             },
         )
 
-    call = _FakeClient.calls[0]
+    call = _FakeClient.calls[-1]
     assert response.status_code == 200
     assert call["method"] == "GET"
     assert call["url"] == "https://reference.test/monetary-units"
@@ -108,17 +126,19 @@ async def test_proxy_strips_prefix_and_preserves_request_contract() -> None:
 
 
 @pytest.mark.asyncio
-async def test_missing_id_is_generated_and_returned() -> None:
+async def test_missing_id_is_generated_and_returned(
+    verified_user: dict[str, str],
+) -> None:
     """An omitted correlation ID is generated for the backend call."""
     async with _REAL_ASYNC_CLIENT(
         transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
     ) as client:
-        response = await client.get("/income/health")
+        response = await client.get("/income/health", headers=verified_user)
 
     assert response.status_code == 200
     assert response.headers["X-Request-ID"]
     assert (
-        _FakeClient.calls[0]["headers"]["X-Request-ID"]
+        _FakeClient.calls[-1]["headers"]["X-Request-ID"]
         == response.headers["X-Request-ID"]
     )
 
@@ -169,11 +189,8 @@ async def test_user_context_is_introspected_and_auth_time_is_propagated(
 
 
 @pytest.mark.asyncio
-async def test_missing_user_auth_is_rejected_when_context_is_required(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_missing_user_auth_is_rejected() -> None:
     """First-login routes fail closed when the gateway supplies no JWT."""
-    monkeypatch.setenv("USER_CONTEXT_REQUIRED", "true")
     request = Request({"type": "http", "path": "/user/workspaces", "headers": []})
 
     context, error = await main._user_context(request, _VALID_ID, "https://user.test")
@@ -356,18 +373,24 @@ async def test_forward_headers_ignore_forged_user_context() -> None:
 
 
 @pytest.mark.asyncio
-async def test_user_business_route_forwards_without_publishing_introspection() -> None:
+async def test_user_business_route_forwards_without_publishing_introspection(
+    verified_user: dict[str, str],
+) -> None:
     """User business routes are public facade paths; introspection is not."""
     async with _REAL_ASYNC_CLIENT(
         transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
     ) as client:
-        business_response = await client.get("/user/workspaces")
-        internal_response = await client.post("/user/internal/v1/identity/introspect")
+        business_response = await client.get(
+            "/user/workspaces", headers=verified_user
+        )
+        internal_response = await client.post(
+            "/user/internal/v1/identity/introspect", headers=verified_user
+        )
 
     assert business_response.status_code == 200
-    assert _FakeClient.calls[0]["url"] == "https://user.test/workspaces"
+    assert _FakeClient.calls[-1]["url"] == "https://user.test/workspaces"
     assert internal_response.status_code == 404
-    assert len(_FakeClient.calls) == 1
+    assert len(_FakeClient.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -382,4 +405,45 @@ async def test_invalid_id_is_rejected_without_backend_call() -> None:
 
     assert response.status_code == 400
     assert response.json()["code"] == "request_id_malformed"
+    assert _FakeClient.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [None, "false", "true"])
+@pytest.mark.parametrize("service", ["reference", "income", "user"])
+async def test_proxied_request_without_token_is_always_rejected(
+    monkeypatch: pytest.MonkeyPatch, switch: str | None, service: str
+) -> None:
+    """Missing user authentication is a 401 with no environment escape hatch."""
+    if switch is None:
+        monkeypatch.delenv("USER_CONTEXT_REQUIRED", raising=False)
+    else:
+        monkeypatch.setenv("USER_CONTEXT_REQUIRED", switch)
+
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        response = await client.get(
+            f"/{service}/items", headers={"X-Request-ID": _VALID_ID}
+        )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "User authentication required."}
+    assert response.headers["X-Request-ID"] == _VALID_ID
+    assert _FakeClient.calls == []
+
+
+@pytest.mark.asyncio
+async def test_health_is_public_without_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The health route needs no user token."""
+    monkeypatch.delenv("USER_CONTEXT_REQUIRED", raising=False)
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "pf-svc-gateway-proxy"}
     assert _FakeClient.calls == []
