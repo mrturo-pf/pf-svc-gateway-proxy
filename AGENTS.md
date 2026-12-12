@@ -47,8 +47,8 @@ a deployed gateway.
   the private `pf-svc-user` introspection endpoint (`/internal/v1/identity/introspect`)
   and forward `X-PF-User-ID`, `X-PF-User-Status`, and `X-PF-Auth-Time` to the backend.
   Only `ACTIVE` users are forwarded (`403` otherwise); results are cached for at most
-  60 seconds. `USER_CONTEXT_REQUIRED=true` makes the token mandatory (`401` when
-  absent).
+  60 seconds. User authentication is mandatory with no configuration switch: a
+  proxied request without a token always gets `401`; only `GET /health` is public.
 - Route changes must be reflected in the gateway OpenAPI route map owned by
   `pf-svc-common` (`gateway/openapi/pf-svc-gateway-proxy.json`).
 

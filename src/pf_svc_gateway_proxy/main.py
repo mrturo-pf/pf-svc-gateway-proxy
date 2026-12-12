@@ -99,13 +99,11 @@ async def _user_context(
             authorization_present=bool(authorization_header),
             path=request.url.path,
         )
-        if os.getenv("USER_CONTEXT_REQUIRED", "false").lower() == "true":
-            return None, JSONResponse(
-                status_code=401,
-                content={"detail": "User authentication required."},
-                headers={_REQUEST_ID: request_id},
-            )
-        return None, None
+        return None, JSONResponse(
+            status_code=401,
+            content={"detail": "User authentication required."},
+            headers={_REQUEST_ID: request_id},
+        )
     scheme, _, raw_token = forwarded.partition(" ")
     if scheme.lower() != "bearer" or not raw_token:
         return None, JSONResponse(

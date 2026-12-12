@@ -27,12 +27,13 @@ REFERENCE_URL=https://pf-svc-reference-....a.run.app
 INCOME_URL=https://pf-svc-income-....a.run.app
 USER_URL=https://pf-svc-user-....a.run.app
 IDENTITY_PLATFORM_AUDIENCE=coreassistant-474022
-USER_CONTEXT_REQUIRED=true
 USER_CONTEXT_CACHE_SECONDS=60
 ```
 
 The runtime identity obtains Application Default Credentials in Cloud Run. No service
-account key belongs in this repository. `USER_URL` is used only for the private
+account key belongs in this repository. User authentication is mandatory with no
+configuration switch: every proxied business request without a valid user token is
+rejected with `401`; only `GET /health` is public. `USER_URL` is used only for the private
 proxy-to-user introspection call and user business forwarding; the proxy rejects
 `/user/internal/*` so introspection cannot become a public facade route.
 

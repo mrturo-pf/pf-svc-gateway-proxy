@@ -78,7 +78,7 @@ jobs:
             --timeout=300 \
             --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=5,periodSeconds=30,failureThreshold=5 \
-            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_REQUIRED=true,USER_CONTEXT_CACHE_SECONDS=60" \
+            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_CACHE_SECONDS=60" \
             --quiet
       - name: Grant API Gateway invoker access
         run: |
