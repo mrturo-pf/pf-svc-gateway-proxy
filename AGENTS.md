@@ -49,6 +49,10 @@ a deployed gateway.
   Only `ACTIVE` users are forwarded (`403` otherwise); results are cached for at most
   60 seconds. User authentication is mandatory with no configuration switch: a
   proxied request without a token always gets `401`; only `GET /health` is public.
+  The cache is keyed by the verified subject and holds only subject, user id, and
+  status, each re-checked on a hit; an introspection result is cached only when its
+  `identity_uid` matches the subject and its user id is a positive integer;
+  `X-PF-Auth-Time` always comes from the current token.
 - Route changes must be reflected in the gateway OpenAPI route map owned by
   `pf-svc-common` (`gateway/openapi/pf-svc-gateway-proxy.json`).
 
