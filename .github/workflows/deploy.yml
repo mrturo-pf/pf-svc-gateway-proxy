@@ -60,7 +60,27 @@ jobs:
           test -n "$IDENTITY_PLATFORM_AUDIENCE"
 
       - name: Deploy proxy
+        env:
+          WORKLOAD_AUDIENCE: ${{ vars.WORKLOAD_AUDIENCE }}
+          WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL: ${{ vars.WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL }}
+          WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT: ${{ vars.WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT }}
+          PROXY_RUNTIME_SERVICE_ACCOUNT: ${{ env.RUNTIME_SERVICE_ACCOUNT }}
+          GATEWAY_BACKEND_SERVICE_ACCOUNT: ${{ env.BACKEND_AUTH_SERVICE_ACCOUNT }}
         run: |
+          # Workload authentication variables are optional: a missing value only warns;
+          # a value with characters outside [A-Za-z0-9@._:/-], a newline, or a leading ^
+          # is blanked with a warning. The proxy then denies workloads and still deploys.
+          for name in WORKLOAD_AUDIENCE WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL \
+            WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT PROXY_RUNTIME_SERVICE_ACCOUNT \
+            GATEWAY_BACKEND_SERVICE_ACCOUNT; do
+            value="${!name}"
+            if [ -z "$value" ]; then
+              echo "::warning::$name is not set; workload requests will be denied."
+            elif [[ "$value" == ^* || "$value" == *$'\n'* || "$value" =~ [^A-Za-z0-9@._:/-] ]]; then
+              echo "::warning::$name has unsafe characters and was cleared; workload requests will be denied."
+              export "$name="
+            fi
+          done
           # Probes hit the unauthenticated GET /health on port 8080 and bypass IAM, so the
           # service stays --no-allow-unauthenticated. Startup: 24 x 5s = up to 120s for a
           # scale-to-zero cold start. Liveness: 5 x 30s = restart after ~150s of failure.
@@ -78,7 +98,7 @@ jobs:
             --timeout=300 \
             --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=5,periodSeconds=30,failureThreshold=5 \
-            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_CACHE_SECONDS=60" \
+            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_CACHE_SECONDS=60,WORKLOAD_AUDIENCE=$WORKLOAD_AUDIENCE,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT,PROXY_RUNTIME_SERVICE_ACCOUNT=$PROXY_RUNTIME_SERVICE_ACCOUNT,GATEWAY_BACKEND_SERVICE_ACCOUNT=$GATEWAY_BACKEND_SERVICE_ACCOUNT" \
             --quiet
       - name: Grant API Gateway invoker access
         run: |

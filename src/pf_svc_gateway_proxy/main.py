@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
 import re
 import time
@@ -18,13 +20,38 @@ from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import id_token
 
+from pf_svc_gateway_proxy import workload_policy
+
 _REQUEST_ID = "X-Request-ID"
 _API_KEY = "X-API-Key"
 _FORWARDED_AUTH = "X-Forwarded-Authorization"
 _USER_ID = "X-PF-User-ID"
 _USER_STATUS = "X-PF-User-Status"
 _AUTH_TIME = "X-PF-Auth-Time"
+_PRINCIPAL_TYPE = "X-PF-Principal-Type"
+_PRINCIPAL = "X-PF-Principal"
+_SCOPE = "X-PF-Scope"
 _MAX_REQUEST_ID_LENGTH = 64
+_GOOGLE_ISSUERS = frozenset({"accounts.google.com", "https://accounts.google.com"})
+_MAX_AUDIENCE_LENGTH = 256
+# Routing-only caps applied before any decoding. A real Google ID token is about
+# 1 KB to 2 KB (RS256 signature 342 chars, payload under 1 KB), so 4096 per
+# segment and 8192 overall leave generous headroom; larger tokens go to the user path.
+_MAX_TOKEN_LENGTH = 8192
+_MAX_SEGMENT_LENGTH = 4096
+_KNOWN_SCOPES = frozenset({"reference.sync", "reference.export", "reference.write"})
+_ROUTE_METHODS = frozenset({"GET", "POST"})
+_QUERY_RULES = frozenset({"empty", "any"})
+_BODY_RULES = frozenset({"empty", "empty_or_empty_object", "any"})
+_JOB_ID = re.compile(r"[1-9][0-9]{0,18}")
+_EMAIL = re.compile(r"[^@\s,]+@[^@\s,]+")
+_SUBJECT = re.compile(r"[0-9]{1,32}")
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_USER_MANAGED_SA = re.compile(
+    r"[a-z][a-z0-9-]{4,28}[a-z0-9]@(?P<project>[a-z0-9][a-z0-9.-]*[a-z0-9])"
+    r"\.iam\.gserviceaccount\.com"
+)
+_DENIED_DETAIL = "Operation not permitted."
 _UUID4 = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -261,6 +288,347 @@ async def _user_context(
     }, None
 
 
+def _workload_candidate(request: Request) -> str | None:
+    """Return the token to verify as a workload, or None for the user path.
+
+    Only a Bearer three-segment JWT carried in ``X-Forwarded-Authorization``
+    whose unverified issuer is a Google form is classified as a workload. The
+    unverified issuer routes the token; it is always fully verified afterwards.
+    """
+    forwarded = request.headers.get(_FORWARDED_AUTH)
+    if not forwarded:
+        return None
+    scheme, _, raw_token = forwarded.partition(" ")
+    if scheme.lower() != "bearer" or not raw_token:
+        return None
+    if len(raw_token) > _MAX_TOKEN_LENGTH:
+        return None
+    parts = raw_token.split(".")
+    if len(parts) != 3 or any(len(part) > _MAX_SEGMENT_LENGTH for part in parts):
+        return None
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        issuer = claims.get("iss") if isinstance(claims, dict) else None
+    except Exception:  # noqa: BLE001 - the classifier must be total; user path decides
+        return None
+    if isinstance(issuer, str) and issuer in _GOOGLE_ISSUERS:
+        return raw_token
+    return None
+
+
+def _workload_audience(backends: dict[str, str]) -> str | None:
+    """Return the configured workload audience when it satisfies the rules."""
+    try:
+        value = os.environ.get("WORKLOAD_AUDIENCE", "")
+        if not value or len(value) > _MAX_AUDIENCE_LENGTH:
+            return None
+        if re.search(r"[\s,]", value):
+            return None
+        forbidden = {url for url in backends.values() if url}
+        identity_audience = os.environ.get("IDENTITY_PLATFORM_AUDIENCE", "")
+        if identity_audience:
+            forbidden.add(identity_audience)
+        if value.rstrip("/") in forbidden or value in forbidden:
+            return None
+        if _URL_SCHEME.match(value) is None:
+            return None
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host or host == "run.app" or host.endswith(".run.app"):
+            return None
+        _ = parsed.port  # raises ValueError on a malformed port
+    except Exception:  # noqa: BLE001 - any parsing failure is an invalid audience
+        return None
+    return value
+
+
+def _is_denied_identity(email: str) -> bool:
+    """Return True unless the email is a user-managed service account."""
+    match = _USER_MANAGED_SA.fullmatch(email.lower())
+    if match is None:
+        return True
+    local = email.lower().partition("@")[0]
+    project = match.group("project")
+    return (
+        project.startswith("gcp-sa-")
+        or project.endswith(("-robot", "-robot-prod"))
+        or re.fullmatch(r"service-[0-9]+", local) is not None
+    )
+
+
+def _validate_route(route: object) -> dict[str, object] | None:
+    """Return a compiled route, or None when the route definition is invalid."""
+    if not isinstance(route, dict):
+        return None
+    path = route.get("path")
+    if (
+        route.get("service") != "reference"
+        or route.get("method") not in _ROUTE_METHODS
+        or not isinstance(path, str)
+        or not path.startswith("/")
+        or route.get("query") not in _QUERY_RULES
+        or route.get("body") not in _BODY_RULES
+    ):
+        return None
+    segments = path[1:].split("/")
+    for segment in segments:
+        if not segment or ("{" in segment and segment != "{job_id}"):
+            return None
+    return {
+        "method": route["method"],
+        "segments": segments,
+        "query": route["query"],
+        "body": route["body"],
+    }
+
+
+def _load_workload_policy() -> tuple[dict[str, object] | None, str]:
+    """Validate the policy and environment now; return (resolved, reason_code)."""
+    policy = workload_policy.WORKLOAD_POLICY
+    enabled = workload_policy.ENABLED_SCOPES
+    if not isinstance(policy, dict) or type(policy.get("version")) is not int:
+        return None, "policy_version_invalid"
+    if policy["version"] != 1:
+        return None, "policy_version_invalid"
+    catalog = policy.get("scopes")
+    principals = policy.get("principals")
+    if not isinstance(catalog, dict) or not isinstance(principals, dict):
+        return None, "policy_malformed"
+    scopes: dict[str, list[dict[str, object]]] = {}
+    for name, routes in catalog.items():
+        if name not in _KNOWN_SCOPES or not isinstance(routes, list):
+            return None, "policy_scope_invalid"
+        compiled = [_validate_route(route) for route in routes]
+        if any(route is None for route in compiled):
+            return None, "policy_route_invalid"
+        scopes[name] = [route for route in compiled if route is not None]
+    denylist = {
+        os.environ.get(name, "").strip().lower()
+        for name in ("PROXY_RUNTIME_SERVICE_ACCOUNT", "GATEWAY_BACKEND_SERVICE_ACCOUNT")
+    }
+    if "" in denylist:
+        return None, "denylist_missing"
+    resolved: dict[str, dict[str, object]] = {}
+    emails: set[str] = set()
+    subjects: set[str] = set()
+    for role, definition in principals.items():
+        if not isinstance(role, str) or not isinstance(definition, dict):
+            return None, "principal_malformed"
+        email = os.environ.get(str(definition.get("email_env")), "")
+        subject = os.environ.get(str(definition.get("subject_env")), "")
+        if not _EMAIL.fullmatch(email) or not _SUBJECT.fullmatch(subject):
+            return None, "principal_identity_invalid"
+        if email.lower() in denylist or _is_denied_identity(email):
+            return None, "principal_identity_denied"
+        if email.lower() in emails or subject in subjects:
+            return None, "principal_identity_duplicate"
+        emails.add(email.lower())
+        subjects.add(subject)
+        granted = definition.get("scopes")
+        if not isinstance(granted, list) or not all(
+            isinstance(item, str) and item in scopes and item in enabled
+            for item in granted
+        ):
+            return None, "principal_scope_invalid"
+        resolved[role] = {"email": email, "subject": subject, "scopes": granted}
+    return {"scopes": scopes, "principals": resolved, "denylist": denylist}, "ok"
+
+
+def _segments_match(template: list[str], path: str) -> bool:
+    """Match a policy path template against the exact forwarded path string."""
+    if not path.startswith("/"):
+        return False
+    actual = path[1:].split("/")
+    if len(actual) != len(template):
+        return False
+    for expected, value in zip(template, actual, strict=True):
+        if expected == "{job_id}":
+            if not _JOB_ID.fullmatch(value):
+                return False
+        elif expected != value:
+            return False
+    return True
+
+
+def _constraints_hold(route: dict[str, object], query: bytes, body: bytes) -> bool:
+    """Check the query and body constraints on the bytes the proxy forwards."""
+    if route["query"] == "empty" and query:
+        return False
+    if route["body"] == "empty":
+        return not body
+    if route["body"] == "empty_or_empty_object":
+        return body in (b"", b"{}")
+    return True
+
+
+def _log_decision(request_id: str, **fields: object) -> None:
+    """Emit the one workload decision event with documented fields only."""
+    level = "info" if fields.get("outcome") == "allowed" else "warning"
+    getattr(logger, level)(
+        "workload_auth_decision",
+        request_id=request_id,
+        principal_type="workload",
+        **fields,
+    )
+
+
+def _workload_error(status: int, detail: str, request_id: str) -> JSONResponse:
+    """Build a workload authentication error response."""
+    return JSONResponse(
+        status_code=status,
+        content={"detail": detail},
+        headers={_REQUEST_ID: request_id},
+    )
+
+
+async def _workload_context(
+    request: Request,
+    request_id: str,
+    service: str,
+    path: str,
+    token: str,
+    backends: dict[str, str],
+) -> tuple[dict[str, str] | None, Response | None]:
+    """Authenticate and authorize one workload request (deny by default)."""
+    method = request.method
+    target_path = f"/{path}"
+    base = {
+        "service": service,
+        "method": method,
+        "path": target_path[:256],
+    }
+    invalid = _workload_error(401, "Invalid workload authentication.", request_id)
+    denied = _workload_error(403, _DENIED_DETAIL, request_id)
+    audience = _workload_audience(backends)
+    if audience is None:
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="config_invalid",
+            reason_code="audience_invalid",
+            **base,
+        )
+        return None, invalid
+    try:
+        claims = await asyncio.to_thread(
+            id_token.verify_oauth2_token,
+            token,
+            GoogleAuthRequest(),
+            audience=audience,
+        )
+    except google_auth_exceptions.TransportError:
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="auth_unavailable",
+            reason_code="certificate_fetch_failed",
+            **base,
+        )
+        return None, _workload_error(
+            502, "Workload authentication unavailable.", request_id
+        )
+    except Exception:  # noqa: BLE001 - fail closed on any verifier failure
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="invalid_token",
+            reason_code="verification_failed",
+            **base,
+        )
+        return None, invalid
+    email = claims.get("email") if isinstance(claims, dict) else None
+    subject = claims.get("sub") if isinstance(claims, dict) else None
+    if (
+        not isinstance(claims, dict)
+        or claims.get("email_verified") is not True
+        or not isinstance(email, str)
+        or not email
+        or not isinstance(subject, str)
+        or not subject
+    ):
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="invalid_token",
+            reason_code="claims_invalid",
+            **base,
+        )
+        return None, invalid
+
+    try:
+        resolved, config_reason = _load_workload_policy()
+    except Exception:  # noqa: BLE001 - a broken policy must only deny workloads
+        resolved, config_reason = None, "policy_load_error"
+    if resolved is None:
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="config_invalid",
+            reason_code=config_reason,
+            **base,
+        )
+        return None, denied
+
+    role = None
+    for name, identity in resolved["principals"].items():  # type: ignore[attr-defined]
+        if identity["email"] == email and identity["subject"] == subject:
+            role = name
+            break
+    if role is None or email.lower() in resolved["denylist"]:  # type: ignore[operator]
+        _log_decision(
+            request_id,
+            principal="unknown",
+            outcome="denied",
+            reason_code="unknown_principal",
+            email_is_service_account=email.lower().endswith(".gserviceaccount.com"),
+            **base,
+        )
+        return None, denied
+
+    granted = resolved["principals"][role]["scopes"]  # type: ignore[index]
+    reason = "scope_not_granted"
+    if granted:
+        reason = "route_not_permitted"
+        if service != "reference":
+            reason = "service_not_permitted"
+        elif request.scope.get("raw_path") != f"/{service}/{path}".encode():
+            reason = "path_not_canonical"
+    if reason == "route_not_permitted":
+        query = request.scope.get("query_string", b"")
+        body = await request.body()
+        for scope_name in granted:
+            for route in resolved["scopes"][scope_name]:  # type: ignore[index]
+                if route["method"] != method or not _segments_match(
+                    route["segments"], target_path
+                ):
+                    continue
+                if not _constraints_hold(route, query, body):
+                    reason = "constraint_violated"
+                    continue
+                _log_decision(
+                    request_id,
+                    principal=role,
+                    scope=scope_name,
+                    outcome="allowed",
+                    reason_code="granted",
+                    **base,
+                )
+                return {
+                    _PRINCIPAL_TYPE: "workload",
+                    _PRINCIPAL: role,
+                    _SCOPE: scope_name,
+                }, None
+    _log_decision(
+        request_id,
+        principal=role,
+        outcome="denied",
+        reason_code=reason,
+        **base,
+    )
+    return None, denied
+
+
 def _not_active(request_id: str) -> JSONResponse:
     """Build the inactive-user response."""
     return JSONResponse(
@@ -275,6 +643,7 @@ def _forward_headers(
     request_id: str,
     token: str,
     user_context: dict[str, str] | None = None,
+    principal_context: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Select safe inbound headers and add trusted backend identity context."""
     headers = {}
@@ -289,6 +658,10 @@ def _forward_headers(
         headers[_USER_STATUS] = user_context[_USER_STATUS]
         if user_context.get(_AUTH_TIME):
             headers[_AUTH_TIME] = user_context[_AUTH_TIME]
+    if principal_context is not None:
+        headers[_PRINCIPAL_TYPE] = principal_context[_PRINCIPAL_TYPE]
+        headers[_PRINCIPAL] = principal_context[_PRINCIPAL]
+        headers[_SCOPE] = principal_context[_SCOPE]
     return headers
 
 
@@ -342,16 +715,33 @@ async def forward(request: Request, service: str, path: str) -> Response:
         )
 
     target = f"{backend}/{path}" if path else backend
-    user_context, context_error = await _user_context(
-        request, request_id, backends.get("user", "")
-    )
+    user_context = None
+    principal_context = None
+    principal_type = "user"
+    workload_token = _workload_candidate(request)
+    if workload_token is not None:
+        principal_type = "workload"
+        principal_context, context_error = await _workload_context(
+            request, request_id, service, path, workload_token, backends
+        )
+    else:
+        user_context, context_error = await _user_context(
+            request, request_id, backends.get("user", "")
+        )
     if context_error is not None:
         return context_error
     token = await _backend_token(backend)
-    headers = _forward_headers(request, request_id, token, user_context)
+    headers = _forward_headers(
+        request, request_id, token, user_context, principal_context
+    )
     body = await request.body()
     params = list(request.query_params.multi_items())
-    logger.info("proxy_request_started", service=service, path=f"/{path}")
+    logger.info(
+        "proxy_request_started",
+        service=service,
+        path=f"/{path}",
+        principal_type=principal_type,
+    )
     try:
         async with httpx.AsyncClient(timeout=300.0, follow_redirects=False) as client:
             backend_response = await client.request(
@@ -366,6 +756,7 @@ async def forward(request: Request, service: str, path: str) -> Response:
             "proxy_backend_error",
             service=service,
             request_id=request_id,
+            principal_type=principal_type,
             error_type=type(exc).__name__,
         )
         return JSONResponse(
@@ -388,6 +779,7 @@ async def forward(request: Request, service: str, path: str) -> Response:
         "proxy_request_completed",
         service=service,
         request_id=request_id,
+        principal_type=principal_type,
         status_code=backend_response.status_code,
     )
     return Response(
