@@ -1,10 +1,12 @@
 """Tests for the PF gateway proxy contract."""
 
+import json
 from typing import ClassVar
 
 import httpx
 import pytest
 from starlette.requests import Request
+from structlog.testing import capture_logs
 
 from pf_svc_gateway_proxy import main
 
@@ -23,6 +25,7 @@ class _FakeClient:
         "provisioned": True,
     }
     introspection_error: ClassVar[Exception | None] = None
+    omit_identity_uid: ClassVar[bool] = False
 
     def __init__(self, *args, **kwargs) -> None:
         """Accept the production client constructor arguments."""
@@ -51,10 +54,13 @@ class _FakeClient:
         self.calls.append({"method": "POST", "url": url, **kwargs})
         if self.introspection_error is not None:
             raise self.introspection_error
-        return httpx.Response(
-            self.introspection_status,
-            json=self.introspection_payload,
-        )
+        body = {
+            "identity_uid": kwargs["json"]["identity_uid"],
+            **self.introspection_payload,
+        }
+        if self.omit_identity_uid:
+            body.pop("identity_uid")
+        return httpx.Response(self.introspection_status, json=body)
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +79,7 @@ def _configuration(monkeypatch: pytest.MonkeyPatch) -> None:
         "provisioned": True,
     }
     _FakeClient.introspection_error = None
+    _FakeClient.omit_identity_uid = False
     main._user_context_cache.clear()
     monkeypatch.setattr(main.httpx, "AsyncClient", _FakeClient)
 
@@ -337,6 +344,335 @@ async def test_user_context_cache_hits_and_expires(
     )
     assert first == second == third == fourth
     assert len(_FakeClient.calls) == 2
+
+
+def _bearer_request(token: str) -> Request:
+    """Build a request carrying one forwarded bearer token."""
+    return Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"x-forwarded-authorization", f"Bearer {token}".encode())
+            ],
+        }
+    )
+
+
+def _claims_by_token(
+    monkeypatch: pytest.MonkeyPatch, claims: dict[str, dict[str, object]]
+) -> None:
+    """Verify each bearer token as the claims registered for it."""
+    monkeypatch.setattr(
+        main.id_token,
+        "verify_firebase_token",
+        lambda token, request, audience: {
+            "email": "owner@example.com",
+            "email_verified": True,
+            **claims[token],
+        },
+    )
+
+
+def _fixed_clock(monkeypatch: pytest.MonkeyPatch, now: float = 100.0) -> None:
+    """Freeze the injected monotonic clock."""
+    monkeypatch.setattr(main, "_monotonic", lambda: now)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", [None, 0, -1, True, "42", 4.2])
+async def test_cache_never_serves_invalid_user_id(
+    monkeypatch: pytest.MonkeyPatch, user_id: object
+) -> None:
+    """An ACTIVE result with an invalid user id is rejected on every call."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    _FakeClient.introspection_payload = {"user_id": user_id, "status": "ACTIVE"}
+
+    results = [
+        await main._user_context(_bearer_request("t"), _VALID_ID, "https://user.test")
+        for _ in range(2)
+    ]
+
+    for context, error in results:
+        assert context is None
+        assert error is not None
+        assert error.status_code == 403
+    assert len(_FakeClient.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_time", "second_time"), [(2000, 1000), (1000, 2000)]
+)
+async def test_cache_hit_uses_current_token_auth_time(
+    monkeypatch: pytest.MonkeyPatch, first_time: int, second_time: int
+) -> None:
+    """A cache hit keeps the user but takes auth time from the current token."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(
+        monkeypatch,
+        {
+            "first": {"sub": "identity-42", "auth_time": first_time},
+            "second": {"sub": "identity-42", "auth_time": second_time},
+        },
+    )
+
+    first, first_error = await main._user_context(
+        _bearer_request("first"), _VALID_ID, "https://user.test"
+    )
+    second, second_error = await main._user_context(
+        _bearer_request("second"), _VALID_ID, "https://user.test"
+    )
+
+    assert first_error is None and second_error is None
+    assert first is not None and second is not None
+    assert first["X-PF-Auth-Time"] == str(first_time)
+    assert second["X-PF-Auth-Time"] == str(second_time)
+    assert second["X-PF-User-ID"] == first["X-PF-User-ID"] == "42"
+    assert len(_FakeClient.calls) == 1
+
+
+_MISMATCHED_UIDS = [
+    pytest.param("identity-other", False, id="different"),
+    pytest.param(None, True, id="missing"),
+    pytest.param(None, False, id="null"),
+    pytest.param("IDENTITY-42", False, id="case-variant"),
+    pytest.param(" identity-42 ", False, id="whitespace-padded"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("identity_uid", "omit"), _MISMATCHED_UIDS)
+async def test_introspection_subject_mismatch_is_rejected_and_not_cached(
+    monkeypatch: pytest.MonkeyPatch, identity_uid: object, omit: bool
+) -> None:
+    """A response not bound to the verified subject is never trusted or cached."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    _FakeClient.omit_identity_uid = omit
+    _FakeClient.introspection_payload = {
+        "identity_uid": identity_uid,
+        "user_id": 42,
+        "status": "ACTIVE",
+    }
+
+    for expected_calls in (1, 2):
+        context, error = await main._user_context(
+            _bearer_request("t"), _VALID_ID, "https://user.test"
+        )
+
+        assert context is None
+        assert error is not None
+        assert error.status_code == 502
+        assert json.loads(error.body) == {"detail": "User authentication rejected."}
+        assert main._user_context_cache == {}
+        assert len(_FakeClient.calls) == expected_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"user_id": 42}, id="status-missing"),
+        pytest.param({"user_id": 42, "status": None}, id="status-null"),
+        pytest.param({"user_id": 42, "status": 1}, id="status-int"),
+        pytest.param({"user_id": 42, "status": ["ACTIVE"]}, id="status-list"),
+    ],
+)
+async def test_non_string_status_is_rejected_and_not_cached(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]
+) -> None:
+    """A missing or non-string status is a rejected response and is not cached."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    _FakeClient.introspection_payload = payload
+
+    for expected_calls in (1, 2):
+        context, error = await main._user_context(
+            _bearer_request("t"), _VALID_ID, "https://user.test"
+        )
+
+        assert context is None
+        assert error is not None
+        assert error.status_code == 502
+        assert json.loads(error.body) == {"detail": "User authentication rejected."}
+        assert main._user_context_cache == {}
+        assert len(_FakeClient.calls) == expected_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "omit", "reason"),
+    [
+        pytest.param(
+            {"identity_uid": "other-uid-value", "user_id": 7731, "status": "ACTIVE"},
+            False,
+            "identity_mismatch",
+            id="mismatch",
+        ),
+        pytest.param(
+            {"user_id": 7731, "status": "ACTIVE"},
+            True,
+            "identity_missing",
+            id="missing",
+        ),
+        pytest.param(
+            {"user_id": 0, "status": "ACTIVE"}, False, "invalid_user_id", id="user-id"
+        ),
+        pytest.param(
+            {"user_id": 7731, "status": 5}, False, "invalid_status", id="status"
+        ),
+    ],
+)
+async def test_rejected_introspection_logs_reason_code_only(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, object],
+    omit: bool,
+    reason: str,
+) -> None:
+    """A rejected payload logs a fixed reason and never identifying values."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"user-token": {"sub": "identity-secret-uid"}})
+    _FakeClient.omit_identity_uid = omit
+    _FakeClient.introspection_payload = payload
+
+    with capture_logs() as logs:
+        await main._user_context(
+            _bearer_request("user-token"), _VALID_ID, "https://user.test"
+        )
+
+    invalid = [
+        entry for entry in logs if entry["event"] == "user_introspection_invalid"
+    ]
+    assert len(invalid) == 1
+    assert invalid[0]["reason"] == reason
+    assert invalid[0]["request_id"] == _VALID_ID
+    assert invalid[0]["backend_host"] == "user.test"
+    assert set(invalid[0]) <= {
+        "event",
+        "log_level",
+        "request_id",
+        "backend_host",
+        "reason",
+    }
+    rendered = repr(logs)
+    for secret in (
+        "identity-secret-uid",
+        "other-uid-value",
+        "7731",
+        "owner@example.com",
+        "user-token",
+    ):
+        assert secret not in rendered
+
+
+@pytest.mark.asyncio
+async def test_cache_entry_for_another_subject_is_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry bound to a different subject is a miss, even under our key."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    main._user_context_cache["identity-42"] = main._CachedUser(
+        subject="identity-other",
+        user_id=99,
+        status="ACTIVE",
+        expires_at=1000.0,
+    )
+
+    context, error = await main._user_context(
+        _bearer_request("t"), _VALID_ID, "https://user.test"
+    )
+
+    assert error is None
+    assert context is not None
+    assert context["X-PF-User-ID"] == "42"
+    assert len(_FakeClient.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_is_isolated_by_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each subject gets its own user id; a repeat hits its own entry."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(
+        monkeypatch, {"a": {"sub": "identity-a"}, "b": {"sub": "identity-b"}}
+    )
+    ids = []
+    for token, user_id in (("a", 42), ("b", 43), ("a", 42)):
+        _FakeClient.introspection_payload = {"user_id": user_id, "status": "ACTIVE"}
+        context, error = await main._user_context(
+            _bearer_request(token), _VALID_ID, "https://user.test"
+        )
+        assert error is None and context is not None
+        ids.append(context["X-PF-User-ID"])
+
+    assert ids == ["42", "43", "42"]
+    assert len(_FakeClient.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_disabled_user_cached_hit_still_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cached non-active user stays denied without another introspection."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    _FakeClient.introspection_payload = {"user_id": 43, "status": "DISABLED"}
+
+    for _ in range(2):
+        context, error = await main._user_context(
+            _bearer_request("t"), _VALID_ID, "https://user.test"
+        )
+        assert context is None
+        assert error is not None
+        assert error.status_code == 403
+
+    assert len(_FakeClient.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_outage_after_expiry_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired entry is not served when the user service is down."""
+    now = {"value": 100.0}
+    monkeypatch.setattr(main, "_monotonic", lambda: now["value"])
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+
+    first, first_error = await main._user_context(
+        _bearer_request("t"), _VALID_ID, "https://user.test"
+    )
+    now["value"] = 161.0
+    _FakeClient.introspection_error = httpx.ConnectError("user service down")
+    context, error = await main._user_context(
+        _bearer_request("t"), _VALID_ID, "https://user.test"
+    )
+
+    assert first_error is None and first is not None
+    assert context is None
+    assert error is not None
+    assert error.status_code == 502
+    assert len(_FakeClient.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_large_user_id_is_forwarded_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A large positive integer id is not truncated or rejected."""
+    _fixed_clock(monkeypatch)
+    _claims_by_token(monkeypatch, {"t": {"sub": "identity-42"}})
+    _FakeClient.introspection_payload = {"user_id": 2**62, "status": "ACTIVE"}
+
+    context, error = await main._user_context(
+        _bearer_request("t"), _VALID_ID, "https://user.test"
+    )
+
+    assert error is None
+    assert context is not None
+    assert context["X-PF-User-ID"] == str(2**62)
 
 
 @pytest.mark.asyncio

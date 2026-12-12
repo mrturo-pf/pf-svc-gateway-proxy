@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import time
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -50,7 +51,19 @@ structlog.configure(
 logger = structlog.get_logger(__name__)
 _monotonic = time.monotonic
 app = FastAPI(title="pf-svc-gateway-proxy", version="0.1.0")
-_user_context_cache: dict[str, tuple[dict[str, str], float]] = {}
+
+
+@dataclass(frozen=True)
+class _CachedUser:
+    """Introspection result bound to the verified subject it was resolved for."""
+
+    subject: str
+    user_id: int
+    status: str
+    expires_at: float
+
+
+_user_context_cache: dict[str, _CachedUser] = {}
 
 
 def _backend_urls() -> dict[str, str]:
@@ -134,16 +147,21 @@ async def _user_context(
             content={"detail": "Verified user identity required."},
             headers={_REQUEST_ID: request_id},
         )
-    cached = _user_context_cache.get(claims["sub"])
-    if cached and cached[1] > _monotonic():
-        context = cached[0]
-        if context[_USER_STATUS] != "ACTIVE":
-            return None, JSONResponse(
-                status_code=403,
-                content={"detail": "User is not active."},
-                headers={_REQUEST_ID: request_id},
-            )
-        return context, None
+    subject = claims["sub"]
+    auth_time = str(claims.get("auth_time", ""))
+    cached = _user_context_cache.get(subject)
+    if (
+        cached is not None
+        and cached.expires_at > _monotonic()
+        and cached.subject == subject
+    ):
+        if cached.user_id < 1 or cached.status != "ACTIVE":
+            return None, _not_active(request_id)
+        return {
+            _USER_ID: str(cached.user_id),
+            _USER_STATUS: cached.status,
+            _AUTH_TIME: auth_time,
+        }, None
     backend_host = urlsplit(user_url).netloc
     logger.info(
         "user_introspection_attempt",
@@ -201,23 +219,55 @@ async def _user_context(
             headers={_REQUEST_ID: request_id},
         )
     payload = response.json()
-    context = {
-        _USER_ID: str(payload.get("user_id")),
-        _USER_STATUS: payload.get("status", ""),
-        _AUTH_TIME: str(claims.get("auth_time", "")),
-    }
-    _user_context_cache[claims["sub"]] = (
-        context,
-        _monotonic()
-        + min(60.0, max(0.0, float(os.getenv("USER_CONTEXT_CACHE_SECONDS", "60")))),
-    )
-    if not payload.get("user_id") or context[_USER_STATUS] != "ACTIVE":
+    identity_uid = payload.get("identity_uid")
+    status = payload.get("status")
+    user_id = payload.get("user_id")
+    reason = None
+    if identity_uid is None:
+        reason = "identity_missing"
+    elif not isinstance(identity_uid, str) or identity_uid != subject:
+        reason = "identity_mismatch"
+    elif not isinstance(status, str):
+        reason = "invalid_status"
+    elif isinstance(user_id, bool) or not isinstance(user_id, int) or user_id < 1:
+        reason = "invalid_user_id"
+    if reason is not None:
+        logger.warning(
+            "user_introspection_invalid",
+            request_id=request_id,
+            backend_host=backend_host,
+            reason=reason,
+        )
+        if reason == "invalid_user_id":
+            return None, _not_active(request_id)
         return None, JSONResponse(
-            status_code=403,
-            content={"detail": "User is not active."},
+            status_code=502,
+            content={"detail": "User authentication rejected."},
             headers={_REQUEST_ID: request_id},
         )
-    return context, None
+    _user_context_cache[subject] = _CachedUser(
+        subject=subject,
+        user_id=user_id,
+        status=status,
+        expires_at=_monotonic()
+        + min(60.0, max(0.0, float(os.getenv("USER_CONTEXT_CACHE_SECONDS", "60")))),
+    )
+    if status != "ACTIVE":
+        return None, _not_active(request_id)
+    return {
+        _USER_ID: str(user_id),
+        _USER_STATUS: status,
+        _AUTH_TIME: auth_time,
+    }, None
+
+
+def _not_active(request_id: str) -> JSONResponse:
+    """Build the inactive-user response."""
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "User is not active."},
+        headers={_REQUEST_ID: request_id},
+    )
 
 
 def _forward_headers(
