@@ -48,7 +48,7 @@ WORKLOAD_POLICY = {
         "scheduler-runner": {
             "email_env": "WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL",
             "subject_env": "WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT",
-            "scopes": [],
+            "scopes": ["reference.sync"],
         },
     },
 }

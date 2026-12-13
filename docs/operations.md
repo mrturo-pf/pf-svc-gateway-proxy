@@ -28,9 +28,10 @@ the reviewed Python module `src/pf_svc_gateway_proxy/workload_policy.py`
 (`WORKLOAD_POLICY`, `ENABLED_SCOPES`): a catalog of scopes (`reference.sync`,
 `reference.export`, `reference.write`), each with routes constrained by service
 (`reference` only), exact method, exact path, query, and body, plus the principals
-(`scheduler-runner`) and the scopes granted to each. Grants are empty until a separate
-enabling pull request lists a scope under a principal; only scopes in `ENABLED_SCOPES`
-can be granted. The policy and the environment are validated on every workload request;
+(`scheduler-runner`) and the scopes granted to each. `scheduler-runner` is granted
+`reference.sync` only; a grant is added or removed by a reviewed pull request (reverting
+it is the rollback), and only scopes in `ENABLED_SCOPES` can be granted. The policy
+and the environment are validated on every workload request;
 an invalid policy denies workloads only, never the user path or startup. Re-validating
 on every request is a deliberate deviation from "lazy, once": it is cheap and safer,
 because a broken environment can never be cached as valid.
