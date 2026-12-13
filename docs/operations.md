@@ -5,7 +5,7 @@ Operational state and deployed checks for `pf-svc-gateway-proxy`.
 ## Production status
 
 The service is deployed in `us-central1` with `min-instances=0`, a maximum of two
-instances, 512 MiB memory, one CPU, and a 30-second timeout. API Gateway invokes it
+instances, 512 MiB memory, one CPU, and a 300-second timeout. API Gateway invokes it
 with a dedicated service account; direct public invocation remains disabled.
 
 Cloud Run runs native HTTP probes against the unauthenticated `GET /health` on port 8080.
@@ -16,9 +16,10 @@ IAM, so the service stays `--no-allow-unauthenticated`.
 The route map includes reference, income, and user business paths (48 paths and 58
 operations in the current snapshot). It publishes `/user/*` business routes only; the
 private `/internal/v1/identity/introspect` route is intentionally absent. During the
-staged migration, API Gateway validates
-`X-API-Key`; the proxy never forwards that consumer key to a backend. Backend services
-no longer own or require client API-key validation.
+staged migration, API Gateway authenticates the caller; the consumer `X-API-Key` was
+retired by `IMP-021` and is not a valid credential, and the proxy strips any `X-API-Key`
+and never forwards it to a backend. Backend services do not own or require client API-key
+validation.
 
 
 ## Workload authentication
