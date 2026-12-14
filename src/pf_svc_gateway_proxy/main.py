@@ -742,6 +742,7 @@ async def forward(request: Request, service: str, path: str) -> Response:
         path=f"/{path}",
         principal_type=principal_type,
     )
+    started = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=300.0, follow_redirects=False) as client:
             backend_response = await client.request(
@@ -781,6 +782,7 @@ async def forward(request: Request, service: str, path: str) -> Response:
         request_id=request_id,
         principal_type=principal_type,
         status_code=backend_response.status_code,
+        latency_ms=int((time.monotonic() - started) * 1000),
     )
     return Response(
         content=backend_response.content,

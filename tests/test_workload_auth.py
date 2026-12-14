@@ -529,6 +529,21 @@ async def test_invalid_audience_does_not_affect_users(
     await _assert_user_still_works()
 
 
+@pytest.mark.asyncio
+async def test_missing_audience_does_not_affect_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing WORKLOAD_AUDIENCE denies workloads and leaves users working."""
+    _install_policy(monkeypatch)
+    monkeypatch.delenv("WORKLOAD_AUDIENCE")
+
+    response = await _sync(_workload_token(aud=None))
+
+    assert response.status_code == 401
+    assert response.json() == _INVALID
+    await _assert_user_still_works()
+
+
 # --- 502 transport -----------------------------------------------------------
 
 
@@ -1211,6 +1226,17 @@ async def test_proxy_request_events_carry_principal_type(
         "proxy_request_completed",
     }
     assert all(e["principal_type"] == "workload" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_proxy_request_completed_logs_latency(granted: None) -> None:
+    """proxy_request_completed carries a non-negative latency_ms."""
+    with capture_logs() as logs:
+        response = await _sync()
+
+    assert response.status_code == 200
+    (done,) = [e for e in logs if e["event"] == "proxy_request_completed"]
+    assert isinstance(done["latency_ms"], int) and done["latency_ms"] >= 0
 
 
 # --- Review findings: classifier robustness, hardening, denylist --------------
