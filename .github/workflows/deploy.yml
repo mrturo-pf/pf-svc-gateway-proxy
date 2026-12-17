@@ -66,7 +66,18 @@ jobs:
           WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT: ${{ vars.WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT }}
           PROXY_RUNTIME_SERVICE_ACCOUNT: ${{ env.RUNTIME_SERVICE_ACCOUNT }}
           GATEWAY_BACKEND_SERVICE_ACCOUNT: ${{ env.BACKEND_AUTH_SERVICE_ACCOUNT }}
+          BILLING_URL: ${{ vars.BILLING_URL }}
         run: |
+          # BILLING_URL is optional: empty leaves billing unrouted (404). A non-empty value
+          # must be exactly https://<host>.run.app (no path, port, comma, or whitespace).
+          if [ -n "$BILLING_URL" ] && ! [[ "$BILLING_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.run\.app$ ]]; then
+            echo "::error::BILLING_URL must be https://<host>.run.app."
+            exit 1
+          fi
+          extra_env=""
+          if [ -n "$BILLING_URL" ]; then
+            extra_env=",BILLING_URL=$BILLING_URL"
+          fi
           # Workload authentication variables are optional: a missing value only warns;
           # a value with characters outside [A-Za-z0-9@._:/-], a newline, or a leading ^
           # is blanked with a warning. The proxy then denies workloads and still deploys.
@@ -98,9 +109,11 @@ jobs:
             --timeout=300 \
             --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,timeoutSeconds=5,periodSeconds=30,failureThreshold=5 \
-            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_CACHE_SECONDS=60,WORKLOAD_AUDIENCE=$WORKLOAD_AUDIENCE,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT,PROXY_RUNTIME_SERVICE_ACCOUNT=$PROXY_RUNTIME_SERVICE_ACCOUNT,GATEWAY_BACKEND_SERVICE_ACCOUNT=$GATEWAY_BACKEND_SERVICE_ACCOUNT" \
+            --set-env-vars="REFERENCE_URL=https://pf-svc-reference-yqd4p7fzaa-uc.a.run.app,INCOME_URL=https://pf-svc-income-yqd4p7fzaa-uc.a.run.app,USER_URL=$USER_URL,IDENTITY_PLATFORM_AUDIENCE=$IDENTITY_PLATFORM_AUDIENCE,USER_CONTEXT_CACHE_SECONDS=60,WORKLOAD_AUDIENCE=$WORKLOAD_AUDIENCE,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL,WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT=$WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT,PROXY_RUNTIME_SERVICE_ACCOUNT=$PROXY_RUNTIME_SERVICE_ACCOUNT,GATEWAY_BACKEND_SERVICE_ACCOUNT=$GATEWAY_BACKEND_SERVICE_ACCOUNT$extra_env" \
             --quiet
       - name: Grant API Gateway invoker access
+        env:
+          BILLING_URL: ${{ vars.BILLING_URL }}
         run: |
           gcloud run services add-iam-policy-binding "$SERVICE_NAME" \
             --project="$PROJECT_ID" \
@@ -120,7 +133,11 @@ jobs:
             --member="serviceAccount:$BACKEND_AUTH_SERVICE_ACCOUNT" \
             --role="roles/run.invoker" \
             --quiet
-          for backend_service in pf-svc-reference pf-svc-income pf-svc-user; do
+          backend_services="pf-svc-reference pf-svc-income pf-svc-user"
+          if [ -n "$BILLING_URL" ]; then
+            backend_services="$backend_services pf-ops-billing"
+          fi
+          for backend_service in $backend_services; do
             gcloud run services add-iam-policy-binding "$backend_service" \
               --project="$PROJECT_ID" \
               --region="$REGION" \

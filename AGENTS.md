@@ -21,7 +21,10 @@ table, header allowlist, user-context and workload authentication, and backend
 forwarding; `workload_policy.py` holds the reviewed workload policy data. Tests live in
 `tests/test_proxy.py` (routing and user path) and `tests/test_workload_auth.py`
 (workload path); `tests/test_deployed_integration.py` is an opt-in check against a
-deployed gateway.
+deployed gateway. Contract tests written before implementation live in
+`tests/contract/` (`test_billing_access_contract.py`: billing backend, USER_ACCESS,
+workload policy version 2, `/user/internal` path forms); the implementation agent may
+run but not edit them (`tests/acceptance/` is created with its first test).
 
 ## Invariants
 
@@ -32,13 +35,17 @@ deployed gateway.
 
 ## Contracts
 
-- Routes are `/reference/{path}`, `/income/{path}`, and `/user/{path}`, plus
-  `GET /health`. Any other service prefix returns `404`.
+- Routes are `/reference/{path}`, `/income/{path}`, `/user/{path}`, and the optional
+  `/billing/{path}` (an empty or unset `BILLING_URL` makes it unknown), plus
+  `GET /health`. Any other service prefix returns `404`. `USER_ACCESS` in `main.py`
+  denies users on `billing` with `403` before any authentication work.
 - Strip exactly one service prefix before forwarding.
 - Preserve query strings, request bodies, and `X-Request-ID`; forward only an allowlist
   of inbound headers (`Accept`, `Content-Type`, `X-Request-ID`), so the gateway-owned
   `X-API-Key` never reaches a backend.
-- Reject `/user/internal/*` with `404`; the private introspection route must not become
+- Reject `/user/internal/*` (any spelling, and any `/user` path with an empty interior,
+  `.`, or `..` segment, or a decoded `%`, `\`, `?`, `#`, or control character) with
+  `404`; the private introspection route must not become
   a public facade route.
 - Apply the root
   [`X-Request-ID` contract](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#shared-rules):
@@ -50,7 +57,8 @@ deployed gateway.
   and forward `X-PF-User-ID`, `X-PF-User-Status`, and `X-PF-Auth-Time` to the backend.
   Only `ACTIVE` users are forwarded (`403` otherwise); results are cached for at most
   60 seconds. User authentication is mandatory with no configuration switch: a
-  proxied request without a token always gets `401`; only `GET /health` is public.
+  proxied request without a token gets `401` (billing is the exception: `403` by
+  `USER_ACCESS`); only `GET /health` is public.
   The cache is keyed by the verified subject and holds only subject, user id, and
   status, each re-checked on a hit; an introspection result is cached only when its
   `identity_uid` matches the subject and its user id is a positive integer;
