@@ -13,7 +13,7 @@ prefix, with ``{job_id}`` matching one segment ``^[1-9][0-9]{0,18}$``), ``query`
 
 from __future__ import annotations
 
-ENABLED_SCOPES = frozenset({"reference.sync"})
+ENABLED_SCOPES = frozenset({"reference.sync", "billing.report"})
 
 
 def _route(
@@ -45,7 +45,7 @@ WORKLOAD_POLICY = {
             _route("POST", "/economic-indices/refresh"),
             _route("POST", "/income-tax-brackets/refresh"),
         ],
-        # Cataloged but disabled: not in ENABLED_SCOPES and granted to nobody.
+        # IMP-056: the daily cost report, granted to the scheduler runner only.
         "billing.report": [
             _route(
                 "POST",
@@ -59,7 +59,7 @@ WORKLOAD_POLICY = {
         "scheduler-runner": {
             "email_env": "WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_EMAIL",
             "subject_env": "WORKLOAD_PRINCIPAL_SCHEDULER_RUNNER_SUBJECT",
-            "scopes": ["reference.sync"],
+            "scopes": ["reference.sync", "billing.report"],
         },
     },
 }

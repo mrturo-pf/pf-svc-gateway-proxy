@@ -56,12 +56,11 @@ Besides users, the proxy accepts approved service accounts (workloads). The poli
 the reviewed Python module `src/pf_svc_gateway_proxy/workload_policy.py`
 (`WORKLOAD_POLICY`, `ENABLED_SCOPES`): schema `version` 2 only (any other value voids
 the policy), a catalog of scopes (`reference.sync`, `reference.export`,
-`reference.write`, and `billing.report`, which is cataloged but disabled: not in
-`ENABLED_SCOPES` and granted to nobody), each with routes constrained by service
+`reference.write`, and `billing.report`), each with routes constrained by service
 (`reference` or `billing`, equal to the scope prefix; `income` and `user` can never be
 granted), exact method, exact path, query, and body, plus the principals
 (`scheduler-runner`) and the scopes granted to each. `scheduler-runner` is granted
-`reference.sync` only; a grant is added or removed by a reviewed pull request (reverting
+`reference.sync` and `billing.report` (the daily cost report, IMP-056); a grant is added or removed by a reviewed pull request (reverting
 it is the rollback), and only scopes in `ENABLED_SCOPES` can be granted. The policy
 and the environment are validated on every workload request;
 an invalid policy denies workloads only, never the user path or startup. Re-validating

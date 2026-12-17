@@ -363,8 +363,8 @@ def test_default_policy_grants_the_runner_only_reference_sync() -> None:
     runner = policy["principals"]["scheduler-runner"]
     assert runner["email_env"] == _EMAIL_ENV
     assert runner["subject_env"] == _SUBJECT_ENV
-    assert runner["scopes"] == ["reference.sync"]
-    assert frozenset({"reference.sync"}) == workload_policy.ENABLED_SCOPES
+    assert runner["scopes"] == ["reference.sync", "billing.report"]
+    assert frozenset({"reference.sync", "billing.report"}) == workload_policy.ENABLED_SCOPES
 
 
 @pytest.mark.asyncio
