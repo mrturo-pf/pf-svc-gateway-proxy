@@ -23,7 +23,7 @@ forwarding; `workload_policy.py` holds the reviewed workload policy data. Tests 
 (workload path); `tests/test_deployed_integration.py` is an opt-in check against a
 deployed gateway. Contract tests written before implementation live in
 `tests/contract/` (`test_billing_access_contract.py`: billing backend, USER_ACCESS,
-workload policy version 2, `/user/internal` path forms); the implementation agent may
+workload policy version 2, `/user/internal` path forms; `test_proxy_edge_contract.py`); the implementation agent may
 run but not edit them (`tests/acceptance/` is created with its first test).
 
 ## Invariants
@@ -89,8 +89,10 @@ uv run uvicorn pf_svc_gateway_proxy.main:app --reload --port 8080
 
 ```bash
 uv run ruff check src tests
-uv run pytest -q
+uv run pytest -q --cov --cov-report=term-missing
 ```
+
+CI requires 100% line and branch coverage of `src` (`fail_under = 100`).
 
 ## Agent delegation
 
