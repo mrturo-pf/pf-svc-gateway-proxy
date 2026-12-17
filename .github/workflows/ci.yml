@@ -30,7 +30,7 @@ jobs:
       - name: Ruff
         run: uv run ruff check src tests
       - name: Tests
-        run: uv run pytest -q
+        run: uv run pytest -q --cov --cov-report=term-missing
 
   build-security:
     name: Validation / Build & security scan

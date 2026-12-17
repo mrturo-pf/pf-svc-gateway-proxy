@@ -38,7 +38,7 @@ jobs:
           enable-cache: true
       - run: uv sync --group dev
       - run: uv run ruff check src tests
-      - run: uv run pytest -q
+      - run: uv run pytest -q --cov --cov-report=term-missing
 
   deploy:
     needs: test

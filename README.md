@@ -62,7 +62,7 @@ with `404` any `/user` path with an empty interior, `.`, or `..` segment, or a d
 ```bash
 uv sync --group dev
 uv run ruff check src tests
-uv run pytest -q
+uv run pytest -q --cov --cov-report=term-missing  # requires 100% line and branch coverage
 uv run uvicorn pf_svc_gateway_proxy.main:app --reload --port 8080
 ```
 
