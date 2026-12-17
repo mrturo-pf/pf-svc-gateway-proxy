@@ -467,28 +467,34 @@ async def test_non_google_or_non_jwt_token_on_billing_is_user_access_403(
 # --- (3) Workload policy version 2 ---------------------------------------------
 
 
-def test_billing_report_scope_is_cataloged_but_disabled_and_ungranted() -> None:
-    """The shipped policy lists billing.report, disabled and granted to nobody."""
+def test_billing_report_scope_is_enabled_and_granted_to_the_runner_only() -> None:
+    """The shipped policy enables billing.report and grants it to the runner only."""
     from pf_svc_gateway_proxy import workload_policy
 
     policy = workload_policy.WORKLOAD_POLICY
     assert policy["version"] == 2
     assert policy["scopes"]["billing.report"] == [_BILLING_ROUTE]
-    assert "billing.report" not in workload_policy.ENABLED_SCOPES
-    assert frozenset({"reference.sync"}) == workload_policy.ENABLED_SCOPES
-    for principal in policy["principals"].values():
-        assert "billing.report" not in principal["scopes"]
-    assert policy["principals"]["scheduler-runner"]["scopes"] == ["reference.sync"]
+    assert frozenset(_BOTH) == workload_policy.ENABLED_SCOPES
+    granted = [
+        name
+        for name, principal in policy["principals"].items()
+        if "billing.report" in principal["scopes"]
+    ]
+    assert granted == ["scheduler-runner"]
+    assert policy["principals"]["scheduler-runner"]["scopes"] == list(_BOTH)
 
 
 @pytest.mark.asyncio
-async def test_shipped_policy_denies_the_runner_on_billing(
+async def test_shipped_policy_forwards_the_runner_on_billing(
     tripped_cache: None,
 ) -> None:
-    """With the shipped (disabled) scope a valid runner token is denied on billing."""
+    """With the shipped grant a valid runner token reaches the billing report."""
     response = await _call("POST", _BILLING_REPORT, headers=_fwd(_workload_token()))
 
-    _assert_denied(response)
+    assert response.status_code == 200
+    (call,) = _forwarded()
+    assert call["url"] == "https://billing.test/reports/daily"
+    assert _lower(call["headers"])["x-pf-scope"] == "billing.report"
 
 
 @pytest.mark.asyncio
