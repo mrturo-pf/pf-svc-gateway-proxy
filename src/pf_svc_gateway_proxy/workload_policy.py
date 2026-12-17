@@ -5,10 +5,10 @@ Identities come from environment variables named below and are never stored in
 the repository. The proxy validates this data on every workload request; an
 invalid policy denies workloads only.
 
-Route fields: ``service`` (always ``reference``), ``method`` (``GET`` or
-``POST``), ``path`` (the string after the service prefix, with ``{job_id}``
-matching one segment ``^[1-9][0-9]{0,18}$``), ``query`` (``empty`` or ``any``),
-and ``body`` (``empty``, ``empty_or_empty_object``, or ``any``).
+Route fields: ``service`` (``reference`` or ``billing``, equal to the scope
+prefix), ``method`` (``GET`` or ``POST``), ``path`` (the string after the service
+prefix, with ``{job_id}`` matching one segment ``^[1-9][0-9]{0,18}$``), ``query``
+(``empty`` or ``any``), and ``body`` (``empty``, ``empty_or_empty_object``, or ``any``).
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from __future__ import annotations
 ENABLED_SCOPES = frozenset({"reference.sync"})
 
 
-def _route(method: str, path: str, *, body: str = "empty") -> dict[str, str]:
+def _route(
+    method: str, path: str, *, body: str = "empty", service: str = "reference"
+) -> dict[str, str]:
     """Build one catalog route; constraints default to the strictest value."""
     return {
-        "service": "reference",
+        "service": service,
         "method": method,
         "path": path,
         "query": "empty",
@@ -28,7 +30,7 @@ def _route(method: str, path: str, *, body: str = "empty") -> dict[str, str]:
 
 
 WORKLOAD_POLICY = {
-    "version": 1,
+    "version": 2,
     "scopes": {
         "reference.sync": [_route("POST", "/sync", body="empty_or_empty_object")],
         "reference.export": [
@@ -42,6 +44,15 @@ WORKLOAD_POLICY = {
             _route("POST", "/exchange-rates/refresh"),
             _route("POST", "/economic-indices/refresh"),
             _route("POST", "/income-tax-brackets/refresh"),
+        ],
+        # Cataloged but disabled: not in ENABLED_SCOPES and granted to nobody.
+        "billing.report": [
+            _route(
+                "POST",
+                "/reports/daily",
+                body="empty_or_empty_object",
+                service="billing",
+            )
         ],
     },
     "principals": {

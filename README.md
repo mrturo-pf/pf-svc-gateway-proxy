@@ -37,6 +37,7 @@ Required environment:
 REFERENCE_URL=https://pf-svc-reference-....a.run.app
 INCOME_URL=https://pf-svc-income-....a.run.app
 USER_URL=https://pf-svc-user-....a.run.app
+BILLING_URL=<optional; empty or unset makes /billing an unknown service>
 IDENTITY_PLATFORM_AUDIENCE=coreassistant-474022
 USER_CONTEXT_CACHE_SECONDS=60
 WORKLOAD_AUDIENCE=<non-routed audience>
@@ -54,7 +55,9 @@ account key belongs in this repository. User authentication is mandatory with no
 configuration switch: every proxied business request without a valid user token is
 rejected with `401`; only `GET /health` is public. `USER_URL` is used only for the private
 proxy-to-user introspection call and user business forwarding; the proxy rejects
-`/user/internal/*` so introspection cannot become a public facade route.
+`/user/internal/*` so introspection cannot become a public facade route. It also rejects
+with `404` any `/user` path with an empty interior, `.`, or `..` segment, or a decoded
+`%`, `\`, `?`, `#`, or control character.
 
 ```bash
 uv sync --group dev

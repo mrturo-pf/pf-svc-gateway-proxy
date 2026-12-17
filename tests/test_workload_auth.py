@@ -357,7 +357,7 @@ def test_default_policy_grants_the_runner_only_reference_sync() -> None:
     from pf_svc_gateway_proxy import workload_policy
 
     policy = workload_policy.WORKLOAD_POLICY
-    assert policy["version"] == 1
+    assert policy["version"] == 2
     routes = policy["scopes"]["reference.sync"]
     assert any(r["service"] == "reference" and r["method"] == "POST" for r in routes)
     runner = policy["principals"]["scheduler-runner"]
@@ -380,7 +380,7 @@ def test_policy_module_imports_without_any_environment() -> None:
     """The pure-data policy module imports in a process with an empty environment."""
     code = (
         "import pf_svc_gateway_proxy.workload_policy as m;"
-        "assert m.WORKLOAD_POLICY['version'] == 1;"
+        "assert m.WORKLOAD_POLICY['version'] == 2;"
         "assert 'reference.sync' in m.ENABLED_SCOPES"
     )
 
@@ -720,7 +720,7 @@ def _second_principal(email_env: str, subject_env: str):
 
 
 _INVALID_POLICIES = [
-    pytest.param(("reference.sync",), _set_version(2), id="unknown-version"),
+    pytest.param(("reference.sync",), _set_version(3), id="unknown-version"),
     pytest.param(("reference.sync",), _set_version("1"), id="string-version"),
     pytest.param(
         ("reference.sync", "reference.bogus"), None, id="granted-unknown-scope"
@@ -1146,7 +1146,7 @@ _LOG_CASES = [
     pytest.param({"scopes": ()}, 403, "denied", id="no-grant"),
     pytest.param({"path": "/reference/exchange-rates"}, 403, "denied", id="route"),
     pytest.param({"error": "transport"}, 502, "auth_unavailable", id="transport"),
-    pytest.param({"mutate": _set_version(2)}, 403, "config_invalid", id="policy"),
+    pytest.param({"mutate": _set_version(3)}, 403, "config_invalid", id="policy"),
 ]
 
 

@@ -22,13 +22,44 @@ and never forwards it to a backend. Backend services do not own or require clien
 validation.
 
 
+## Billing backend, user access, and `/user/internal`
+
+`billing` is an optional backend like `user`: an empty or unset `BILLING_URL` makes
+`/billing/*` an unknown service (`404`, `Unknown backend service.`) before any
+authentication; when set, requests are forwarded with the proxy's Google identity token.
+`deploy.yml` reads the optional `BILLING_URL` GitHub variable, fails the deploy when a
+non-empty value is not an `https://` URL on a `*.run.app` host, and grants the proxy
+runtime account `roles/run.invoker` on `pf-ops-billing` only when it is non-empty.
+
+`USER_ACCESS` in `main.py` maps every routable service (`ROUTABLE_SERVICES`) to
+`allowed` or `denied` for the user path (reference, income, and user are allowed;
+billing is denied). Any value other than exactly `allowed`, a missing entry, or a table
+that is not a map denies. A denied user-path request (any method) gets `403`
+`{"detail": "Operation not permitted."}` (identical to the workload denial) before token
+verification, introspection, or user-cache access, and logs `user_path_denied` with
+`service`, `method`, and `reason_code` (`workload_only` or `user_access_invalid`).
+Billing is therefore reachable only by a granted workload.
+
+The proxy rejects with `404` (`Unknown backend route.`) any `/user/*` path whose decoded
+form contains an empty interior segment, a `.` or `..` segment (a trailing slash is
+allowed), a first segment `internal`, or any `%`, `\`, `?`, `#`, or control character
+(below 0x20, NUL, newline, or 0x7f), including `%2e`, `%2e%2e`, `//`, and `%69nternal`
+spellings.
+
+Known limit (pre-existing, not fixed here): the `..` and `.` hardening applies to
+`/user` only. `/income` and `/reference` normalization through `..%2f` is existing
+behavior reachable only by authenticated users and does not reach billing.
+
 ## Workload authentication
 
 Besides users, the proxy accepts approved service accounts (workloads). The policy is
 the reviewed Python module `src/pf_svc_gateway_proxy/workload_policy.py`
-(`WORKLOAD_POLICY`, `ENABLED_SCOPES`): a catalog of scopes (`reference.sync`,
-`reference.export`, `reference.write`), each with routes constrained by service
-(`reference` only), exact method, exact path, query, and body, plus the principals
+(`WORKLOAD_POLICY`, `ENABLED_SCOPES`): schema `version` 2 only (any other value voids
+the policy), a catalog of scopes (`reference.sync`, `reference.export`,
+`reference.write`, and `billing.report`, which is cataloged but disabled: not in
+`ENABLED_SCOPES` and granted to nobody), each with routes constrained by service
+(`reference` or `billing`, equal to the scope prefix; `income` and `user` can never be
+granted), exact method, exact path, query, and body, plus the principals
 (`scheduler-runner`) and the scopes granted to each. `scheduler-runner` is granted
 `reference.sync` only; a grant is added or removed by a reviewed pull request (reverting
 it is the rollback), and only scopes in `ENABLED_SCOPES` can be granted. The policy
@@ -87,7 +118,7 @@ caller-supplied `X-PF-*` headers.
 | --- | --- | --- |
 | Bad signature, expired, wrong audience, missing `email_verified`, `email`, or `sub`, or invalid `WORKLOAD_AUDIENCE` | `401` | `{"detail": "Invalid workload authentication."}` |
 | Google certificate fetch or transport failure | `502` | `{"detail": "Workload authentication unavailable."}` |
-| Unknown principal, scope not granted, service not `reference`, route not in the catalog, constraint violated, percent-encoded path, or invalid policy | `403` | `{"detail": "Operation not permitted."}` (identical in every case) |
+| Unknown principal, scope not granted, service not `reference` or `billing`, route not in the catalog, constraint violated, percent-encoded path, or invalid policy | `403` | `{"detail": "Operation not permitted."}` (identical in every case) |
 
 Each workload request logs one `workload_auth_decision` event with `principal_type`,
 `principal` (role name or `unknown`), `scope`, `service`, `method`, `path`, `outcome`

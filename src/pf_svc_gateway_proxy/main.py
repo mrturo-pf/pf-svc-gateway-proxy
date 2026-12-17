@@ -39,7 +39,18 @@ _MAX_AUDIENCE_LENGTH = 256
 # segment and 8192 overall leave generous headroom; larger tokens go to the user path.
 _MAX_TOKEN_LENGTH = 8192
 _MAX_SEGMENT_LENGTH = 4096
-_KNOWN_SCOPES = frozenset({"reference.sync", "reference.export", "reference.write"})
+_KNOWN_SCOPES = frozenset(
+    {"reference.sync", "reference.export", "reference.write", "billing.report"}
+)
+ROUTABLE_SERVICES = frozenset({"reference", "income", "user", "billing"})
+WORKLOAD_SERVICES = frozenset({"reference", "billing"})
+# Per-service user access (G3): anything other than exactly "allowed" denies.
+USER_ACCESS = {
+    "reference": "allowed",
+    "income": "allowed",
+    "user": "allowed",
+    "billing": "denied",
+}
 _ROUTE_METHODS = frozenset({"GET", "POST"})
 _QUERY_RULES = frozenset({"empty", "any"})
 _BODY_RULES = frozenset({"empty", "empty_or_empty_object", "any"})
@@ -57,7 +68,6 @@ _UUID4 = re.compile(
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _FORWARD_HEADERS = {_REQUEST_ID.lower(), "accept", "content-type"}
-_USER_INTERNAL_PREFIX = "/internal/"
 _HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -99,8 +109,10 @@ def _backend_urls() -> dict[str, str]:
         "reference": os.environ.get("REFERENCE_URL", "").rstrip("/"),
         "income": os.environ.get("INCOME_URL", "").rstrip("/"),
         "user": os.environ.get("USER_URL", "").rstrip("/"),
+        "billing": os.environ.get("BILLING_URL", "").rstrip("/"),
     }
-    missing = [name for name, value in values.items() if not value and name != "user"]
+    optional = {"user", "billing"}
+    missing = [n for n, value in values.items() if not value and n not in optional]
     if missing:
         raise RuntimeError(f"Missing backend URL configuration: {', '.join(missing)}")
     return values
@@ -363,7 +375,7 @@ def _validate_route(route: object) -> dict[str, object] | None:
         return None
     path = route.get("path")
     if (
-        route.get("service") != "reference"
+        route.get("service") not in WORKLOAD_SERVICES
         or route.get("method") not in _ROUTE_METHODS
         or not isinstance(path, str)
         or not path.startswith("/")
@@ -376,6 +388,7 @@ def _validate_route(route: object) -> dict[str, object] | None:
         if not segment or ("{" in segment and segment != "{job_id}"):
             return None
     return {
+        "service": route["service"],
         "method": route["method"],
         "segments": segments,
         "query": route["query"],
@@ -389,7 +402,7 @@ def _load_workload_policy() -> tuple[dict[str, object] | None, str]:
     enabled = workload_policy.ENABLED_SCOPES
     if not isinstance(policy, dict) or type(policy.get("version")) is not int:
         return None, "policy_version_invalid"
-    if policy["version"] != 1:
+    if policy["version"] != 2:
         return None, "policy_version_invalid"
     catalog = policy.get("scopes")
     principals = policy.get("principals")
@@ -400,7 +413,10 @@ def _load_workload_policy() -> tuple[dict[str, object] | None, str]:
         if name not in _KNOWN_SCOPES or not isinstance(routes, list):
             return None, "policy_scope_invalid"
         compiled = [_validate_route(route) for route in routes]
-        if any(route is None for route in compiled):
+        if any(
+            route is None or route["service"] != name.partition(".")[0]
+            for route in compiled
+        ):
             return None, "policy_route_invalid"
         scopes[name] = [route for route in compiled if route is not None]
     denylist = {
@@ -590,7 +606,7 @@ async def _workload_context(
     reason = "scope_not_granted"
     if granted:
         reason = "route_not_permitted"
-        if service != "reference":
+        if service not in WORKLOAD_SERVICES:
             reason = "service_not_permitted"
         elif request.scope.get("raw_path") != f"/{service}/{path}".encode():
             reason = "path_not_canonical"
@@ -599,8 +615,10 @@ async def _workload_context(
         body = await request.body()
         for scope_name in granted:
             for route in resolved["scopes"][scope_name]:  # type: ignore[index]
-                if route["method"] != method or not _segments_match(
-                    route["segments"], target_path
+                if (
+                    route["service"] != service
+                    or route["method"] != method
+                    or not _segments_match(route["segments"], target_path)
                 ):
                     continue
                 if not _constraints_hold(route, query, body):
@@ -700,14 +718,20 @@ async def forward(request: Request, service: str, path: str) -> Response:
     structlog.contextvars.bind_contextvars(request_id=request_id)
     backends = _backend_urls()
     backend = backends.get(service)
-    if backend is None:
+    if backend is None or (service == "billing" and not backend):
         return JSONResponse(
             status_code=404,
             content={"detail": "Unknown backend service."},
             headers={_REQUEST_ID: request_id},
         )
 
-    if service == "user" and f"/{path}".startswith(_USER_INTERNAL_PREFIX):
+    segments = path.split("/")
+    if service == "user" and (
+        segments[0] == "internal"
+        or any(part in ("", ".", "..") for part in segments[:-1])
+        or segments[-1] in (".", "..")
+        or any(c in "%\\?#\x7f" or c < " " for c in path)
+    ):
         return JSONResponse(
             status_code=404,
             content={"detail": "Unknown backend route."},
@@ -725,6 +749,17 @@ async def forward(request: Request, service: str, path: str) -> Response:
             request, request_id, service, path, workload_token, backends
         )
     else:
+        access = USER_ACCESS.get(service) if isinstance(USER_ACCESS, dict) else None
+        if not (isinstance(access, str) and access == "allowed"):
+            logger.warning(
+                "user_path_denied",
+                service=service,
+                method=request.method,
+                reason_code=(
+                    "workload_only" if access == "denied" else "user_access_invalid"
+                ),
+            )
+            return _workload_error(403, _DENIED_DETAIL, request_id)
         user_context, context_error = await _user_context(
             request, request_id, backends.get("user", "")
         )
