@@ -100,7 +100,7 @@ Follow the root
 [agent delegation rules](https://github.com/mrturo-pf/pf-base/blob/main/AGENTS.md#agent-delegation).
 Repository-specific points:
 
-- `pf-reviewer` must check that `/user/internal/*` is still rejected with `404`, that the
+- `pf-agt-diff-reviewer` must check that `/user/internal/*` is still rejected with `404`, that the
   header allowlist still excludes `X-API-Key`, and that `X-Request-ID` behavior and the
   gateway OpenAPI route map match any route change.
 - `pf-agt-tester` covers route, header, and user-context behavior in `tests/test_proxy.py`
