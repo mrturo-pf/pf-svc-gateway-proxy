@@ -103,10 +103,10 @@ Repository-specific points:
 - `pf-reviewer` must check that `/user/internal/*` is still rejected with `404`, that the
   header allowlist still excludes `X-API-Key`, and that `X-Request-ID` behavior and the
   gateway OpenAPI route map match any route change.
-- `pf-tester` covers route, header, and user-context behavior in `tests/test_proxy.py`
+- `pf-agt-tester` covers route, header, and user-context behavior in `tests/test_proxy.py`
   and workload authentication in `tests/test_workload_auth.py`;
   `tests/test_deployed_integration.py` is opt-in and is not run by agents.
-- `pf-coder` must not add business logic, an always-on dependency, or any logging of
+- `pf-agt-coder` must not add business logic, an always-on dependency, or any logging of
   keys, tokens, or request bodies.
 
 ## Workflow
