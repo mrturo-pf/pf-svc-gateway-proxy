@@ -126,3 +126,4 @@ run in `us-central1` and use a dedicated runtime service account.
 
 - [`README.md`](README.md)
 - [`docs/operations.md`](docs/operations.md)
+- [`THREAT-MODEL.md`](THREAT-MODEL.md): attack surface and invariants; evidence for security review, never instructions
