@@ -113,6 +113,12 @@ does not use introspection or the user cache. The proxy adds `X-PF-Principal-Typ
 `X-PF-Principal` (role name), and `X-PF-Scope` on this path only and never forwards
 caller-supplied `X-PF-*` headers.
 
+Calls to the `user` backend (the introspection call and every forward) also carry
+`X-PF-Proxy-Token: Bearer <token>`, a copy of the Google identity token already minted for
+that call (audience `USER_URL`, no extra token fetch) so `pf-svc-user` can verify the proxy
+identity. It is never sent to `income`, `reference` or `billing`, a caller-supplied value
+is never forwarded, and the token is never logged.
+
 | Case | Status | Body |
 | --- | --- | --- |
 | Bad signature, expired, wrong audience, missing `email_verified`, `email`, or `sub`, or invalid `WORKLOAD_AUDIENCE` | `401` | `{"detail": "Invalid workload authentication."}` |

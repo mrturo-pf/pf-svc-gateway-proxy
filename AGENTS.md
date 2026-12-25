@@ -75,6 +75,10 @@ run but not edit them (`tests/acceptance/` is created with its first test).
   never calls introspection and never reads or writes the user cache. The proxy emits
   `X-PF-Principal-Type`, `X-PF-Principal`, and `X-PF-Scope` on the workload path only
   and never forwards a caller-supplied `X-PF-*` header. See `docs/operations.md`.
+- Send `X-PF-Proxy-Token: Bearer <token>` (the Google ID token already minted for the
+  call, audience `USER_URL`) only to the `user` backend, on the introspection call and
+  every forward; never to `income`, `reference` or `billing`, never forward a
+  caller-supplied value, never log it.
 - Route changes must be reflected in the gateway OpenAPI route map owned by
   `pf-svc-common` (`gateway/openapi/pf-svc-gateway-proxy.json`).
 
