@@ -28,6 +28,7 @@ _FORWARDED_AUTH = "X-Forwarded-Authorization"
 _USER_ID = "X-PF-User-ID"
 _USER_STATUS = "X-PF-User-Status"
 _AUTH_TIME = "X-PF-Auth-Time"
+_PROXY_TOKEN = "X-PF-Proxy-Token"
 _PRINCIPAL_TYPE = "X-PF-Principal-Type"
 _PRINCIPAL = "X-PF-Principal"
 _SCOPE = "X-PF-Scope"
@@ -214,6 +215,7 @@ async def _user_context(
                 f"{user_url}/internal/v1/identity/introspect",
                 headers={
                     "Authorization": f"Bearer {service_token}",
+                    _PROXY_TOKEN: f"Bearer {service_token}",
                     _REQUEST_ID: request_id,
                 },
                 json={
@@ -662,6 +664,7 @@ def _forward_headers(
     token: str,
     user_context: dict[str, str] | None = None,
     principal_context: dict[str, str] | None = None,
+    proxy_token: bool = False,
 ) -> dict[str, str]:
     """Select safe inbound headers and add trusted backend identity context."""
     headers = {}
@@ -671,6 +674,8 @@ def _forward_headers(
             headers[key] = value
     headers[_REQUEST_ID] = request_id
     headers["Authorization"] = f"Bearer {token}"
+    if proxy_token:  # only the user backend verifies the proxy identity
+        headers[_PROXY_TOKEN] = f"Bearer {token}"
     if user_context is not None:
         headers[_USER_ID] = user_context[_USER_ID]
         headers[_USER_STATUS] = user_context[_USER_STATUS]
@@ -767,7 +772,12 @@ async def forward(request: Request, service: str, path: str) -> Response:
         return context_error
     token = await _backend_token(backend)
     headers = _forward_headers(
-        request, request_id, token, user_context, principal_context
+        request,
+        request_id,
+        token,
+        user_context,
+        principal_context,
+        proxy_token=service == "user",
     )
     body = await request.body()
     params = list(request.query_params.multi_items())

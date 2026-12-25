@@ -50,6 +50,7 @@ A scale-to-zero FastAPI facade on Cloud Run, the only production path to the `pf
   - I3 Only `Accept`, `Content-Type` and `X-Request-ID` are forwarded inbound; `X-API-Key` and caller `X-PF-*` never are. Enforced: `main.py` `_forward_headers`.
   - I4 A malformed `X-Request-ID` returns `400`; a missing one is generated. Enforced: `main.py` `_request_id`.
   - I5 `USER_ACCESS` denies any value other than exactly `allowed`, before any token work. Enforced: `main.py` `USER_ACCESS`, `forward`.
+  - I14 `X-PF-Proxy-Token` (`Bearer` plus the Google ID token minted for the call, audience `USER_URL`) is added only on calls to the `user` backend (introspection and forwards), never to `income`, `reference` or `billing`; a caller-supplied value is never forwarded. It is a proxy credential visible to `pf-svc-user` code, audience-bound to `USER_URL`, and never logged. Enforced: `main.py` `_forward_headers`, `_user_context`.
 - sinks: the forwarded backend call and the response headers (`_response_headers`).
 
 ### S2 User and workload authentication

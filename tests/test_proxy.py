@@ -730,6 +730,79 @@ async def test_user_business_route_forwards_without_publishing_introspection(
 
 
 @pytest.mark.asyncio
+async def test_user_backend_receives_proxy_token(
+    verified_user: dict[str, str],
+) -> None:
+    """Forwards to the user backend carry the same token as Authorization."""
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        response = await client.get("/user/workspaces", headers=verified_user)
+
+    headers = _FakeClient.calls[-1]["headers"]
+    assert response.status_code == 200
+    assert headers["X-PF-Proxy-Token"] == "Bearer token-for:https://user.test"
+    assert headers["X-PF-Proxy-Token"] == headers["Authorization"]
+    assert "token-for" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_introspection_carries_proxy_token(
+    verified_user: dict[str, str],
+) -> None:
+    """The introspection call carries the proxy token."""
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-forwarded-authorization", b"Bearer user-token")],
+        }
+    )
+    _, error = await main._user_context(request, _VALID_ID, "https://user.test")
+
+    headers = _FakeClient.calls[0]["headers"]
+    assert error is None
+    assert headers["X-PF-Proxy-Token"] == "Bearer token-for:https://user.test"
+    assert headers["X-PF-Proxy-Token"] == headers["Authorization"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["income", "reference"])
+async def test_other_backends_never_receive_proxy_token(
+    verified_user: dict[str, str], service: str
+) -> None:
+    """Income and reference never get the proxy token (billing: unit default)."""
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        await client.get(f"/{service}/items", headers=verified_user)
+
+    assert "X-PF-Proxy-Token" not in _FakeClient.calls[-1]["headers"]
+    request = Request({"type": "http", "headers": []})
+    assert "X-PF-Proxy-Token" not in main._forward_headers(request, _VALID_ID, "t")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["user", "income"])
+async def test_caller_supplied_proxy_token_is_not_forwarded(
+    verified_user: dict[str, str], service: str
+) -> None:
+    """A caller-supplied proxy token, in any case, is dropped and not echoed."""
+    async with _REAL_ASYNC_CLIENT(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://proxy"
+    ) as client:
+        response = await client.get(
+            f"/{service}/items",
+            headers={**verified_user, "x-pf-proxy-token": "Bearer forged"},
+        )
+
+    sent = {k.lower(): v for k, v in _FakeClient.calls[-1]["headers"].items()}
+    assert "Bearer forged" not in sent.values()
+    assert sent.get("x-pf-proxy-token") != "Bearer forged"
+    assert "x-pf-proxy-token" not in response.headers
+    assert "forged" not in response.text
+
+
+@pytest.mark.asyncio
 async def test_invalid_id_is_rejected_without_backend_call() -> None:
     """Malformed IDs receive 400 and never reach a backend."""
     async with _REAL_ASYNC_CLIENT(
